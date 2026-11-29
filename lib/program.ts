@@ -52,6 +52,7 @@ export type AccessoryDef = {
   startWeight: number;
   isTimed?: boolean;
   isBodyweight?: boolean;
+  unit?: string; // weight-field unit when not lb, e.g. 'level' for the Tread+ sled
   equipment?: string; // optional note: "tonal", "barbell", "dumbbell"
   retired?: boolean; // no longer in any day template; kept for history
 };
@@ -70,6 +71,8 @@ export const ACCESSORIES: Record<string, AccessoryDef> = {
   'romanian-dl':      { name: 'Romanian Deadlift',      sets: 3, repsLow: 8,  repsHigh: 10, inc: 10, startWeight: 135 },
   'pull-ups':         { name: 'Pull-Ups',               sets: 4, repsLow: 5,  repsHigh: 10, inc: 0,  startWeight: 0, isBodyweight: true },
   'pallof-tonal':     { name: 'Pallof Press (Tonal, per side)', sets: 3, repsLow: 10, repsHigh: 12, inc: 5, startWeight: 30 },
+  // Tread+ sled mode: concentric-only quad work, knee-friendly. Seconds per push at a resistance level.
+  'sled-push':        { name: 'Sled Push (Tread+ sled mode)', sets: 3, repsLow: 20, repsHigh: 30, inc: 1, startWeight: 1, isTimed: true, unit: 'level' },
   // Press day
   'barbell-rows':     { name: 'Barbell Rows',           sets: 3, repsLow: 8,  repsHigh: 10, inc: 5,  startWeight: 135 },
   'face-pulls':       { name: 'Face Pulls (Tonal)',     sets: 3, repsLow: 12, repsHigh: 15, inc: 5,  startWeight: 40 },
@@ -121,7 +124,7 @@ export const DAY_TEMPLATES: Record<string, DayTemplate> = {
   back: {
     id: 'back', name: 'Deadlift Day', mainLift: 'deadlift', mainName: 'Hex Bar Deadlift', isVolume: false,
     supplementary: { type: 'fsl', lift: 'deadlift', name: 'Hex Bar Deadlift (FSL 3×5)', sets: 3, reps: 5 },
-    accessories: ['romanian-dl', 'pull-ups', 'pallof-tonal', 'bicep-curls'],
+    accessories: ['romanian-dl', 'pull-ups', 'pallof-tonal', 'bicep-curls', 'sled-push'],
   },
   // Press day keeps the bench BBB block: bench gets a second exposure.
   fullbody: {
@@ -169,6 +172,7 @@ export type Accessory = {
   inc: number;
   isTimed?: boolean;
   isBodyweight?: boolean;
+  unit?: string;
   weight: number;
   lastWeight: number;
   progressionHint: string | null;
@@ -279,10 +283,11 @@ export const buildAccessory = (id: string, log: AccessoryLog): Accessory => {
     repsHigh: def.repsHigh,
     inc: def.inc,
     isTimed: def.isTimed,
+    unit: def.unit,
     isBodyweight: def.isBodyweight,
     weight: suggested,
     lastWeight: last.weight,
-    progressionHint: last.hitTopOnAllSets ? `+${def.inc} lb from last time` : null,
+    progressionHint: last.hitTopOnAllSets ? `+${def.inc} ${def.unit || 'lb'} from last time` : null,
     setData: Array.from({ length: def.sets }, (_, i) => ({ id: `${id}-${i}`, reps: null, completed: false })),
   };
 };

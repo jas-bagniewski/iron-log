@@ -48,12 +48,12 @@ Static single-page app. `index.html` boots React 18 via UMD CDN, Tailwind via CD
 
 ## Days (program v4, 2026-11-20 — home gym rebuild)
 
-Equipment: half rack with pull-up bar, 2 benches, 45 lb bar, 35 lb bar, 25 lb hex bar, curl bar, plenty of plates, DBs 5–75, Tonal, NordicTrack Ultra 1 reformer, Peloton Tread+. No leg press / leg curl machines. Avoid split squats (knee history).
+Equipment: half rack with pull-up bar, 2 benches, 45 lb bar, 35 lb bar, 25 lb hex bar, curl bar, plenty of plates, DBs 5–75, Tonal, NordicTrack Ultra 1 reformer, Peloton Tread+ (has sled mode). No leg press / leg curl machines. Avoid split squats (knee history).
 
 Lift days are budgeted by SETS, not exercise count: ~20 working sets (`SET_BUDGET` 22) fits 60 min with accessories done in pairs (A1/A2). `daySetCount` / `estimateMinutes` show it on screen. Day ids kept from v3 so state/history keep working:
 - **Bench Day** (`chest`, 20 sets) — Bench 5/3/1 + FSL 5×5 + incline DB press, Tonal single-arm row, Tonal triceps, Tonal face pulls
 - **Squat Day** (`legs`, 20 sets) — Squat 5/3/1 + FSL 5×5 + barbell hip thrust, goblet squat (3s pause), single-leg DB calf raise, hanging leg raise
-- **Deadlift Day** (`back`, 19 sets) — Hex bar 5/3/1 + FSL 3×5 + RDL, pull-ups ×4, Tonal Pallof press, DB curls
+- **Deadlift Day** (`back`, 22 sets) — Hex bar 5/3/1 + FSL 3×5 + RDL, pull-ups ×4, Tonal Pallof press, DB curls, Tread+ sled push finisher (3 × 20–30 s, tracked by sled level via `unit: 'level'`; the week's only quad work outside Squat Day, concentric-only so knee- and run-friendly)
 - **Press Day** (`fullbody`, 17 sets) — Press 5/3/1 + Bench BBB 5×10 + barbell rows, Tonal lat pulldown, Tonal lateral raise
 
 FSL ("First Set Last") = sets at the week's first-set % of that lift's TM; skipped on deload.
