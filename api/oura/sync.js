@@ -57,6 +57,26 @@ export default async function handler(req, res) {
     return res.status(502).json({ error: 'oura_fetch_failed', detail: String(e.message || e) });
   }
 
+  // Cardio Capacity (VO2max) and Cardiovascular Age. Both are sparse (VO2max
+  // needs Oura's walking test; cardio age needs weeks of data), so look back
+  // 90 days and keep the newest value. A failed or unrecognised read is
+  // reported as unavailable with its reason, never as "no value" — the
+  // fitness score falls back to its own estimate either way.
+  const start90 = new Date(today); start90.setDate(today.getDate() - 90);
+  const latest = async (path, field) => {
+    try {
+      const rows = await fetchOura(path, pat, { start_date: isoDate(start90), end_date: endDate });
+      const withVal = rows.filter((r) => r && typeof r[field] === 'number').sort((a, b) => (a.day < b.day ? 1 : -1));
+      return withVal.length ? { value: withVal[0][field], day: withVal[0].day, n: withVal.length } : { value: null, rows: rows.length };
+    } catch (e) {
+      return { value: null, error: String(e.message || e).slice(0, 160) };
+    }
+  };
+  const [vo2Max, cardioAge] = await Promise.all([
+    latest('/vO2_max', 'vo2_max'),
+    latest('/daily_cardiovascular_age', 'vascular_age'),
+  ]);
+
   // Index by day for joining.
   const indexByDay = (rows) => {
     const m = new Map();
@@ -135,6 +155,8 @@ export default async function handler(req, res) {
     total_burn_today: todayActivity ? Math.round(todayActivity.total_calories || 0) : null,
     sleep_score_yesterday: lastNightSleep ? lastNightSleep.score : null,
     readiness_score_today: todayReadiness ? todayReadiness.score : null,
+    vo2_max: vo2Max,
+    cardio_age: cardioAge,
     days,
   });
 }
