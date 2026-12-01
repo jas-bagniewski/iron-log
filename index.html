@@ -409,6 +409,43 @@
     const actSpan = (a) => spanMs(a.start, a.elapsedMin || a.movingMin);
     const entrySpan = (c) => c.startedAt ? spanMs(c.startedAt, c.elapsedMin || c.durationMin) : null;
     const lacksHr = (c) => !(c.hr && c.hr.avg);
+    // Sessions in the last 7 days that have a real start and end but no heart
+    // rate: runs/Pilates from Strava (startedAt + elapsed) and lifts logged in
+    // the app (startedAt → completedAt, capped at 3 h).
+    const hrWindowsNeeded = (state) => {
+      const done = new Set(state.ouraHrDone || []);
+      const since = Date.now() - 7 * 86_400_000;
+      const out = [];
+      (state.cardioLog || []).forEach((c) => {
+        const sp = entrySpan(c);
+        if (!sp || !lacksHr(c) || done.has(c.id) || sp[0] < since) return;
+        out.push({ key: c.id, kind: 'cardio', start: new Date(sp[0]).toISOString(), end: new Date(sp[1]).toISOString() });
+      });
+      (state.history || []).forEach((h) => {
+        if (!h.startedAt || !h.completedAt || (h.hr && h.hr.avg)) return;
+        const key = `l-${h.completedAt}`, t0 = Date.parse(h.startedAt), t1 = Date.parse(h.completedAt);
+        if (done.has(key) || t0 < since || !(t1 > t0)) return;
+        out.push({ key, kind: 'lift', start: h.startedAt, end: new Date(Math.min(t1, t0 + 3 * 3600_000)).toISOString() });
+      });
+      return out.slice(0, 20);
+    };
+    // Apply Oura windows: ≥3 samples inside the window → heart rate on that
+    // session (source 'oura'). Too few samples: try again later, give up once
+    // the window is 48 h old. Never overwrites heart rate that is already there.
+    const applyOuraHr = (state, wins, results) => {
+      const done = new Set(state.ouraHrDone || []);
+      let cardioLog = state.cardioLog || [], history = state.history || [];
+      wins.forEach((w, i) => {
+        const r = results[i];
+        if (r && r.n >= 3) {
+          const hr = { avg: r.avg, max: r.max, source: 'oura', samples: r.n };
+          if (w.kind === 'cardio') cardioLog = cardioLog.map((c) => c.id === w.key && lacksHr(c) ? { ...c, hr: { ...(c.hr || {}), ...hr } } : c);
+          else history = history.map((h) => `l-${h.completedAt}` === w.key && !(h.hr && h.hr.avg) ? { ...h, hr: { ...(h.hr || {}), ...hr } } : h);
+          done.add(w.key);
+        } else if (Date.parse(w.end) < Date.now() - 48 * 3600_000) done.add(w.key);
+      });
+      return { ...state, cardioLog, history, ouraHrDone: Array.from(done).slice(-300) };
+    };
     const importStrava = (state, activities) => {
       const s = state.strava || {};
       const seen = new Set(s.importedIds || []);
@@ -635,6 +672,7 @@
         : (defaultState.trainingMaxes[tpl.mainLift] || 100);
       return {
         dayId, name: tpl.name, cycle: state.cycle, week: state.week,
+        startedAt: new Date().toISOString(), // window for Oura heart rate
         weekLabel: WEEK_SCHEMES[state.week].label,
         mainLift: tpl.mainLift, mainName: tpl.mainName, isVolume: tpl.isVolume,
         mainSets: buildMainSets(tm, state.week, tpl.isVolume),
@@ -7200,10 +7238,30 @@ Context: I'll have already had ~60g whey from 2 daytime Pure Protein shakes. Bia
           .catch((e) => ({ error: String(e.message || e) }))
           .finally(() => { stravaBusyRef.current = false; });
       };
+      // Heart rate from the Oura for sessions that arrived without it (Peloton
+      // runs, iFIT classes, lifts): Oura samples inside each session's own
+      // start–end window only. Sessions from the last 7 days; a window is
+      // retried until it is 48 h old (the ring uploads when its app opens).
+      const ouraHrBusyRef = React.useRef(false);
+      const ouraHrTriedRef = React.useRef(0);
+      const runOuraHrFill = () => {
+        const secret = cloudSync.getSecret();
+        const cur = stateRef.current;
+        if (!secret || !cur || ouraHrBusyRef.current || Date.now() - ouraHrTriedRef.current < 10 * 60_000) return Promise.resolve(null);
+        const wins = hrWindowsNeeded(cur);
+        if (!wins.length) return Promise.resolve(null);
+        ouraHrBusyRef.current = true; ouraHrTriedRef.current = Date.now();
+        const q = wins.map((w) => `${w.start}~${w.end}`).join(',');
+        return fetch(`/api/oura/sync?windows=${encodeURIComponent(q)}`, { headers: { 'x-sync-secret': secret } })
+          .then((r) => r.ok ? r.json() : null)
+          .then((j) => { if (j && j.windows) setState((prev) => applyOuraHr(prev, wins, j.windows)); })
+          .catch(() => {})
+          .finally(() => { ouraHrBusyRef.current = false; });
+      };
       useEffect(() => {
         if (syncStatus !== 'synced') return;
         setState((prev) => applySeededHr(applySeededCardio(prev)));
-        runStravaSync(false);
+        runStravaSync(false).then(() => runOuraHrFill());
       }, [syncStatus]);
       useEffect(() => {
         const onVis = () => { if (document.visibilityState === 'visible' && syncStatus === 'synced') runStravaSync(false); };

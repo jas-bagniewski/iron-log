@@ -40,6 +40,45 @@ export default async function handler(req, res) {
   const pat = process.env.OURA_PAT;
   if (!pat) return res.status(500).json({ error: 'OURA_PAT not configured' });
 
+  // Heart rate for given time windows (runs, Pilates, lift sessions):
+  //   ?windows=<startISO>~<endISO>,<startISO>~<endISO>...
+  // Reads Oura's heart-rate samples across the whole span once and returns,
+  // per window, the average and max bpm and how many samples fell inside.
+  // Only samples inside a window count, so a peak at any other time of day
+  // never lands on a workout.
+  if (req.query.windows) {
+    const wins = String(req.query.windows).split(',').map((w) => w.split('~')).filter((w) => w.length === 2)
+      .map(([a, b]) => ({ start: a, end: b, t0: Date.parse(a), t1: Date.parse(b) }))
+      .filter((w) => w.t0 && w.t1 && w.t1 > w.t0 && w.t1 - w.t0 <= 4 * 3600_000).slice(0, 20);
+    if (!wins.length) return res.status(400).json({ error: 'no valid windows' });
+    const from = new Date(Math.min(...wins.map((w) => w.t0)) - 60_000).toISOString();
+    const to = new Date(Math.max(...wins.map((w) => w.t1)) + 60_000).toISOString();
+    let samples = [], next = null, pages = 0;
+    try {
+      do {
+        const u = new URL(`${BASE}/heartrate`);
+        u.searchParams.set('start_datetime', from);
+        u.searchParams.set('end_datetime', to);
+        if (next) u.searchParams.set('next_token', next);
+        const r = await fetch(u.toString(), { headers: { Authorization: `Bearer ${pat}` } });
+        if (!r.ok) throw new Error(`/heartrate: HTTP ${r.status} ${(await r.text().catch(() => '')).slice(0, 160)}`);
+        const j = await r.json();
+        samples = samples.concat(j.data || []);
+        next = j.next_token || null;
+      } while (next && ++pages < 10);
+    } catch (e) {
+      return res.status(502).json({ error: 'oura_hr_failed', detail: String(e.message || e) });
+    }
+    const out = wins.map((w) => {
+      const xs = samples.filter((x) => typeof x.bpm === 'number' && Date.parse(x.timestamp) >= w.t0 && Date.parse(x.timestamp) <= w.t1);
+      if (!xs.length) return { start: w.start, end: w.end, n: 0 };
+      const bpm = xs.map((x) => x.bpm);
+      return { start: w.start, end: w.end, n: xs.length, avg: Math.round(bpm.reduce((a, b) => a + b, 0) / bpm.length), max: Math.max(...bpm),
+        sources: [...new Set(xs.map((x) => x.source).filter(Boolean))] };
+    });
+    return res.status(200).json({ windows: out, totalSamples: samples.length });
+  }
+
   const today = new Date();
   const start = new Date(today);
   start.setDate(today.getDate() - 8); // include 8 days for safety
