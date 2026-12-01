@@ -42,9 +42,28 @@ async function kv(cmd) {
 const loadTokens = async () => { const v = await kv(['GET', TOKEN_KEY]); return v ? JSON.parse(v) : null; };
 const saveTokens = (t) => kv(['SET', TOKEN_KEY, JSON.stringify(t)]);
 
+// A plain path, no query string: Strava's mobile app appends "?code=..."
+// to the redirect URI, and on a URI that already had "?action=callback" that
+// produced "?action=callback?state=...", which missed the callback branch and
+// answered "unauthorized" (2026-12-01). vercel.json rewrites this path to
+// /api/strava?action=callback (one function: Hobby caps functions at 12).
 function redirectUri(req) {
   const proto = req.headers['x-forwarded-proto'] || 'https';
-  return `${proto}://${req.headers.host}/api/strava?action=callback`;
+  return `${proto}://${req.headers.host}/strava-callback`;
+}
+
+// Recover the callback's params however they arrived, including a mangled
+// "action=callback?state=...&code=..." from a redirect URI that had a query.
+function callbackParams(req) {
+  const q = { ...req.query };
+  const action = String(q.action || '');
+  const i = action.indexOf('?');
+  if (i >= 0) {
+    q.action = action.slice(0, i);
+    for (const [k, v] of new URLSearchParams(action.slice(i + 1))) if (q[k] == null) q[k] = v;
+  }
+  const isCallback = q.action === 'callback' || !!(!q.action && (q.code || q.error) && q.state);
+  return { isCallback, q };
 }
 
 function escapeHtml(s) {
@@ -116,19 +135,20 @@ const normalize = (a, detail) => ({
 });
 
 export default async function handler(req, res) {
-  const action = req.query.action;
+  const { isCallback, q: cbq } = callbackParams(req);
+  const action = isCallback ? 'callback' : req.query.action;
   const clientId = process.env.STRAVA_CLIENT_ID;
   const clientSecret = process.env.STRAVA_CLIENT_SECRET;
 
   try {
     if (action === 'callback') {
-      const { code, error, state } = req.query;
+      const { code, error, state } = cbq;
       if (error) return page(res, 200, 'Not connected', '<p>Strava access was declined. Close this tab and try again from Iron Log Settings.</p>', false);
       if (!code || !state) return page(res, 400, 'Missing code', '<p>Strava did not send an authorization code. Try again from Iron Log Settings.</p>', false);
       const nonceOk = await kv(['GET', NONCE_PREFIX + state]);
       if (!nonceOk) return page(res, 400, 'Link expired', '<p>This sign-in link is old or was already used. Start again from Iron Log Settings.</p>', false);
       await kv(['DEL', NONCE_PREFIX + state]);
-      const scope = String(req.query.scope || '');
+      const scope = String(cbq.scope || '');
       if (!scope.includes('activity:read')) {
         return page(res, 400, 'Permission missing', '<p>Iron Log needs permission to read your activities. Start again from Iron Log Settings and leave "View data about your activities" ticked.</p>', false);
       }
