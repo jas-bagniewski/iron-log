@@ -409,6 +409,9 @@
     const actSpan = (a) => spanMs(a.start, a.elapsedMin || a.movingMin);
     const entrySpan = (c) => c.startedAt ? spanMs(c.startedAt, c.elapsedMin || c.durationMin) : null;
     const lacksHr = (c) => !(c.hr && c.hr.avg);
+    // A chest-strap reading beats the ring: heart rate filled from the Oura
+    // may be replaced by a strap recording that reaches Strava later.
+    const hrReplaceable = (c) => lacksHr(c) || (c.hr && c.hr.source === 'oura');
     // Sessions in the last 7 days that have a real start and end but no heart
     // rate: runs/Pilates from Strava (startedAt + elapsed) and lifts logged in
     // the app (startedAt → completedAt, capped at 3 h).
@@ -460,7 +463,7 @@
       for (const a of sorted) {
         if (seen.has(a.id) || !a.avgHr || stravaKind(a) === 'strength') continue;
         const span = actSpan(a);
-        const overlapsEntry = cardioLog.some((c) => c.stravaId !== a.id && lacksHr(c) && entrySpan(c) && overlapShare(span, entrySpan(c)) >= 0.5);
+        const overlapsEntry = cardioLog.some((c) => c.stravaId !== a.id && hrReplaceable(c) && entrySpan(c) && overlapShare(span, entrySpan(c)) >= 0.5);
         const overlapsAct = sorted.some((b) => b.id !== a.id && !b.avgHr && ['run', 'pilates'].includes(stravaKind(b)) && overlapShare(span, actSpan(b)) >= 0.5);
         if (overlapsEntry || overlapsAct || !stravaKind(a)) {
           pendingHr.push({ id: a.id, start: a.start, minutes: a.elapsedMin || a.movingMin, hr: stravaHr(a) });
@@ -517,9 +520,9 @@
       const keepHr = [];
       for (const p of pendingHr) {
         const span = spanMs(p.start, p.minutes);
-        const target = cardioLog.find((c) => c.stravaId !== p.id && lacksHr(c) && entrySpan(c) && overlapShare(span, entrySpan(c)) >= 0.5);
+        const target = cardioLog.find((c) => c.stravaId !== p.id && hrReplaceable(c) && entrySpan(c) && overlapShare(span, entrySpan(c)) >= 0.5);
         if (target && p.hr) {
-          cardioLog = cardioLog.map((c) => c === target ? { ...c, hr: { ...(c.hr || {}), avg: p.hr.avg, max: p.hr.max, calories: (c.hr && c.hr.calories) || p.hr.calories || null, hrFrom: p.id } } : c);
+          cardioLog = cardioLog.map((c) => c === target ? { ...c, hr: { ...(c.hr || {}), avg: p.hr.avg, max: p.hr.max, calories: (c.hr && c.hr.calories) || p.hr.calories || null, hrFrom: p.id, source: 'strap', samples: undefined } } : c);
           merged.push(`heart rate on ${target.type === 'run' ? `${target.distanceMi} mi run` : (target.className || 'Pilates')}`);
         } else if (new Date(p.start).getTime() > Date.now() - 2 * 86_400_000) keepHr.push(p);
       }
