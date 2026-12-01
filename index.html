@@ -483,6 +483,11 @@
       // Time of day not known; noon keeps it on the right date in any time zone.
       { id: 'seed-peloton-20261119', type: 'run', local: [2026, 10, 19, 12, 0], distanceMi: 1.87, durationMin: 1.87 * (10 + 42 / 60),
         where: 'tread', className: null, notes: 'Peloton: 20 min Pop Run (Susie Chan), 1.8% avg incline', hr: { avg: null, max: null, calories: 277, stravaId: null } },
+      // iFIT shows the finish time; start = finish minus duration.
+      { id: 'seed-ifit-20261128-1702', type: 'pilates', local: [2026, 10, 28, 17, 2], distanceMi: null, durationMin: 44 + 54 / 60,
+        where: null, className: 'Strong Foundations Full Body', notes: 'iFIT reformer', hr: { avg: null, max: null, calories: 242, stravaId: null } },
+      { id: 'seed-ifit-20261129-1806', type: 'pilates', local: [2026, 10, 29, 18, 6], distanceMi: null, durationMin: 44 + 55 / 60,
+        where: null, className: 'Strong Foundations: Total Body', notes: 'iFIT reformer', hr: { avg: null, max: null, calories: 241, stravaId: null } },
     ];
     const applySeededCardio = (state) => {
       const done = new Set(state.seededIds || []);
@@ -495,9 +500,11 @@
         const loggedAt = at.toISOString();
         const thisWeek = loggedAt >= ws;
         const taken = new Set(cardioLog.filter((c) => inCurrentWeek(c, ws) && c.slot).map((c) => c.slot));
-        const slot = thisWeek && e.type === 'run' ? (['easy-mon', 'easy-thu'].find((id) => !taken.has(id)) || null) : null;
+        const slot = !thisWeek ? null
+          : (e.type === 'run' ? ['easy-mon', 'easy-thu'] : ['pilates-tue', 'pilates-fri']).find((id) => !taken.has(id)) || null;
         const { local, ...rest } = e;
-        cardioLog.push({ ...rest, slot, kind: e.type === 'run' ? 'easy' : undefined, date: dateKey(at), rpe: null, notes: e.notes || '',
+        cardioLog.push({ ...rest, slot, kind: e.type === 'run' ? 'easy' : undefined, focus: e.type === 'pilates' && slot ? CARDIO_SLOTS[slot].focus : undefined,
+          date: dateKey(at), rpe: null, notes: e.notes || '',
           loggedAt, ...(thisWeek ? { tw: ws } : {}), source: 'manual', durationMin: Math.round(e.durationMin * 60) / 60 });
       });
       cardioLog.sort((x, y) => (x.date === y.date ? (x.loggedAt < y.loggedAt ? 1 : -1) : (x.date < y.date ? 1 : -1)));
