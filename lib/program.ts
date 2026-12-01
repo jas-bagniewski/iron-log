@@ -210,7 +210,18 @@ export type AppState = {
   skippedWeeks?: { at: string; cycle: number; week: number; missed: string[] }[];
   // Program v4: runs + Pilates. The plan (slots, prescriptions) lives in index.html (CARDIO_SLOTS, prescribeCardio).
   cardioLog?: CardioEntry[];
+  // Strava import (index.html importStrava). Tokens live server-side in KV
+  // (api/strava.js), never here.
+  strava?: {
+    connected?: boolean;
+    after?: number; // unix seconds: newest activity start already fetched
+    importedIds?: number[];
+    pendingStrength?: { date: string; start: string; hr: HeartRate | null; name: string }[];
+    lastSyncAt?: number;
+  };
 };
+
+export type HeartRate = { avg: number | null; max: number | null; calories: number | null; stravaId: number };
 
 export type CardioEntry = {
   id: string;
@@ -227,7 +238,9 @@ export type CardioEntry = {
   notes: string;
   loggedAt: string;
   tw?: string; // weekStartedAt of the training week it was logged in
-  source: "manual";
+  source: "manual" | "strava";
+  stravaId?: number;
+  hr?: HeartRate | null;
 };
 
 export const defaultState: AppState = {
