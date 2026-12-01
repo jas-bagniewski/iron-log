@@ -489,6 +489,22 @@
       { id: 'seed-ifit-20261129-1806', type: 'pilates', local: [2026, 10, 29, 18, 6], distanceMi: null, durationMin: 44 + 55 / 60,
         where: null, className: 'Strong Foundations: Total Body', notes: 'iFIT reformer', hr: { avg: null, max: null, calories: 241, stravaId: null } },
     ];
+    // Heart rate added to an already-imported session (Peloton recorded it but
+    // did not send it to Strava). Applied once the matching run exists.
+    const SEEDED_HR = [
+      { id: 'hr-peloton-20261201-0758', type: 'run', date: '2026-12-01', distanceMi: 3.18, avg: 127, max: 160, calories: 370 },
+    ];
+    const applySeededHr = (state) => {
+      const done = new Set(state.seededIds || []);
+      let cardioLog = state.cardioLog || [], hit = [];
+      SEEDED_HR.filter((p) => !done.has(p.id)).forEach((p) => {
+        const target = cardioLog.find((c) => c.type === p.type && c.date === p.date && Math.abs((c.distanceMi || 0) - p.distanceMi) <= 0.06);
+        if (!target) return;
+        cardioLog = cardioLog.map((c) => c === target ? { ...c, hr: { ...(c.hr || {}), avg: p.avg, max: p.max, calories: (c.hr && c.hr.calories) || p.calories } } : c);
+        hit.push(p.id);
+      });
+      return hit.length ? { ...state, cardioLog, seededIds: [...done, ...hit] } : state;
+    };
     const applySeededCardio = (state) => {
       const done = new Set(state.seededIds || []);
       const todo = SEEDED_CARDIO.filter((e) => !done.has(e.id) && !(state.cardioLog || []).some((c) => c.id === e.id));
@@ -5725,7 +5741,7 @@ Context: I'll have already had ~60g whey from 2 daytime Pure Protein shakes. Bia
     //  - Heart rate (preferred): oxygen cost of the run's pace and incline
     //    (ACSM running equation) divided by the share of VO2max implied by the
     //    average heart rate (Swain: %HRmax = 0.6463 × %VO2max + 37.182). Median
-    //    of runs ≥12 min at 65–95% of max HR. Typically within ~10% of a lab test.
+    //    of runs ≥12 min at 75–95% of max HR (easier runs are too noisy). Typically within ~10% of a lab test.
     //  - Pace only (fallback): the best run's oxygen cost assuming a steady
     //    (~75% of VO2max) effort. Rough, ±15–20%; heart rate replaces it.
     // Max HR = the higher of 208 − 0.7 × age (Tanaka) and the highest seen.
@@ -5755,13 +5771,16 @@ Context: I'll have already had ~60g whey from 2 daytime Pure Protein shakes. Bia
       const hrMax = Math.max(208 - 0.7 * age, seenMax);
       const hrEst = runs.filter((r) => r.hr && r.hr.avg && r.durationMin >= 12).map((r) => {
         const pctHr = (r.hr.avg / hrMax) * 100;
-        if (pctHr < 65 || pctHr > 95) return null;
+        // Below ~75% of max HR the HR→VO2 relationship is too loose: a
+        // 9:26/mi run at 127 bpm (72%) read as VO2max ~70 (2026-12-01).
+        if (pctHr < 75 || pctHr > 95) return null;
         const pctVo2 = (pctHr - 37.182) / 0.6463 / 100;
         const v = (r.distanceMi * 1609.344) / r.durationMin;
         const grade = (r.inclinePct || 0) / 100;
         return (0.2 * v + 0.9 * v * grade + 3.5) / pctVo2;
       }).filter((x) => x && x > 15 && x < 85).sort((a, b) => a - b);
       if (hrEst.length) return { vo2: hrEst[Math.floor(hrEst.length / 2)], method: 'hr', n: hrEst.length };
+      const easyHr = runs.some((r) => r.hr && r.hr.avg);
       // No heart rate: the same oxygen cost of the best run, assuming it was a
       // steady effort (~75% of VO2max). Rough; a race-effort formula on easy
       // runs read absurdly low (VO2max ~26, fitness age 90), so not that.
@@ -5769,7 +5788,7 @@ Context: I'll have already had ~60g whey from 2 daytime Pure Protein shakes. Bia
         const v = (r.distanceMi * 1609.344) / r.durationMin;
         return Math.max(m, (0.2 * v + 0.9 * v * ((r.inclinePct || 0) / 100) + 3.5) / 0.75);
       }, 0);
-      return best ? { vo2: best, method: 'pace', n: runs.length } : null;
+      return best ? { vo2: best, method: 'pace', n: runs.length, easyHr } : null;
     };
     // Planned sessions hit over the 4 complete calendar weeks before asOf.
     const consistencyAsOf = (state, asOfMs = Date.now()) => {
@@ -5859,7 +5878,7 @@ Context: I'll have already had ~60g whey from 2 daytime Pure Protein shakes. Bia
             ))}
           </div>
           <div className="text-[11px] text-neutral-600 mt-3 leading-snug">
-            {now.vo2 ? `VO₂max ~${Math.round(now.vo2.vo2)} ${now.vo2.method === 'hr' ? `from heart rate on ${now.vo2.n} run${now.vo2.n > 1 ? 's' : ''}` : 'from run pace only (rough until runs have heart rate)'}. ` : 'Endurance needs a run in the last 8 weeks. '}
+            {now.vo2 ? `VO₂max ~${Math.round(now.vo2.vo2)} ${now.vo2.method === 'hr' ? `from heart rate on ${now.vo2.n} run${now.vo2.n > 1 ? 's' : ''}` : (now.vo2.easyHr ? 'from run pace for now: heart rate only counts on harder runs (above 75% of max), like tempo or intervals' : 'from run pace only (rough until runs have heart rate)')}. ` : 'Endurance needs a run in the last 8 weeks. '}
             {now.pillars.recovery == null ? 'Recovery starts with Oura data. ' : ''}Arrows: vs 4 weeks ago.
           </div>
         </Card>
@@ -6140,6 +6159,9 @@ Context: I'll have already had ~60g whey from 2 daytime Pure Protein shakes. Bia
           rpe: i.rpe != null ? i.rpe : null,
           className: i.className || '',
           notes: i.notes || '',
+          hrAvg: i.hr && i.hr.avg ? String(i.hr.avg) : '',
+          hrMax: i.hr && i.hr.max ? String(i.hr.max) : '',
+          kcal: i.hr && i.hr.calories ? String(i.hr.calories) : '',
         });
       }, [open, initial]);
       if (!open || !f) return null;
@@ -6168,6 +6190,14 @@ Context: I'll have already had ~60g whey from 2 daytime Pure Protein shakes. Bia
           rpe: f.rpe != null ? f.rpe : null,
           className: !isRun ? f.className.trim() : null,
           notes: f.notes.trim(),
+          // Heart rate + calories typed in (e.g. copied from Peloton, which
+          // does not always pass heart rate on to Strava). Blank keeps none.
+          hr: (() => {
+            const num = (x) => { const n = parseInt(x, 10); return n > 0 ? n : null; };
+            const avg = num(f.hrAvg), max = num(f.hrMax), calories = num(f.kcal);
+            const prev = (initial && initial.hr) || {};
+            return avg || max || calories ? { ...prev, avg, max, calories } : null;
+          })(),
           loggedAt: (initial && initial.loggedAt) || new Date().toISOString(),
           source: (initial && initial.source) || 'manual',
         });
@@ -6248,6 +6278,20 @@ Context: I'll have already had ~60g whey from 2 daytime Pure Protein shakes. Bia
                 <input type="date" value={f.date} onChange={(e) => set('date', e.target.value)} className={field} />
               </div>
             )}
+            <div className="grid grid-cols-3 gap-3">
+              <div>
+                <label className={label}>Avg HR</label>
+                <input type="number" inputMode="numeric" value={f.hrAvg} onChange={(e) => set('hrAvg', e.target.value)} className={field + ' font-mono'} placeholder="—" />
+              </div>
+              <div>
+                <label className={label}>Max HR</label>
+                <input type="number" inputMode="numeric" value={f.hrMax} onChange={(e) => set('hrMax', e.target.value)} className={field + ' font-mono'} placeholder="—" />
+              </div>
+              <div>
+                <label className={label}>Calories</label>
+                <input type="number" inputMode="numeric" value={f.kcal} onChange={(e) => set('kcal', e.target.value)} className={field + ' font-mono'} placeholder="—" />
+              </div>
+            </div>
             <div>
               <label className={label}>Notes</label>
               <textarea rows={2} value={f.notes} onChange={(e) => set('notes', e.target.value)}
@@ -7096,7 +7140,7 @@ Context: I'll have already had ~60g whey from 2 daytime Pure Protein shakes. Bia
             const acts = j.activities || [];
             const mark = (r) => backfill ? { ...r, state: { ...r.state, strava: { ...r.state.strava, backfilled90: true } } } : r;
             const preview = importStrava(stateRef.current, acts);
-            setState((prev) => mark(importStrava(prev, acts)).state);
+            setState((prev) => applySeededHr(mark(importStrava(prev, acts)).state));
             return preview;
           })
           .catch((e) => ({ error: String(e.message || e) }))
@@ -7104,7 +7148,7 @@ Context: I'll have already had ~60g whey from 2 daytime Pure Protein shakes. Bia
       };
       useEffect(() => {
         if (syncStatus !== 'synced') return;
-        setState((prev) => applySeededCardio(prev));
+        setState((prev) => applySeededHr(applySeededCardio(prev)));
         runStravaSync(false);
       }, [syncStatus]);
       useEffect(() => {
