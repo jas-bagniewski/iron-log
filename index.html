@@ -395,6 +395,20 @@
       for (const id of ['easy-mon', 'easy-thu', 'quality-wed']) if (open(id)) return id;
       return null; // extra run: still counts toward the week's miles
     };
+    // Heart rate from a second recording. Peloton does not pass heart rate on
+    // to Strava, so the owner records the same session in the Strava app (as
+    // a "Workout", monitor added as a sensor). That activity overlaps the
+    // machine's in time; its heart rate goes onto the machine's session and it
+    // is never logged as a session of its own. Either may reach Strava first,
+    // so unmatched heart-rate recordings wait in strava.pendingHr for 2 days.
+    const spanMs = (startIso, minutes) => { const t = new Date(startIso).getTime(); return [t, t + (minutes || 0) * 60_000]; };
+    const overlapShare = ([a0, a1], [b0, b1]) => {
+      const o = Math.min(a1, b1) - Math.max(a0, b0), shorter = Math.min(a1 - a0, b1 - b0);
+      return o > 0 && shorter > 0 ? o / shorter : 0;
+    };
+    const actSpan = (a) => spanMs(a.start, a.elapsedMin || a.movingMin);
+    const entrySpan = (c) => c.startedAt ? spanMs(c.startedAt, c.elapsedMin || c.durationMin) : null;
+    const lacksHr = (c) => !(c.hr && c.hr.avg);
     const importStrava = (state, activities) => {
       const s = state.strava || {};
       const seen = new Set(s.importedIds || []);
@@ -402,8 +416,20 @@
       let cardioLog = [...(state.cardioLog || [])];
       let history = state.history || [];
       let pending = [...(s.pendingStrength || [])];
+      let pendingHr = [...(s.pendingHr || [])];
       const added = [], merged = [], skipped = [];
       const sorted = [...activities].sort((x, y) => (x.start < y.start ? -1 : 1));
+      // Pass 1: which activities are only heart-rate carriers for another one.
+      for (const a of sorted) {
+        if (seen.has(a.id) || !a.avgHr || stravaKind(a) === 'strength') continue;
+        const span = actSpan(a);
+        const overlapsEntry = cardioLog.some((c) => c.stravaId !== a.id && lacksHr(c) && entrySpan(c) && overlapShare(span, entrySpan(c)) >= 0.5);
+        const overlapsAct = sorted.some((b) => b.id !== a.id && !b.avgHr && ['run', 'pilates'].includes(stravaKind(b)) && overlapShare(span, actSpan(b)) >= 0.5);
+        if (overlapsEntry || overlapsAct || !stravaKind(a)) {
+          pendingHr.push({ id: a.id, start: a.start, minutes: a.elapsedMin || a.movingMin, hr: stravaHr(a) });
+          seen.add(a.id);
+        }
+      }
       for (const a of sorted) {
         if (seen.has(a.id)) continue;
         const kind = stravaKind(a);
@@ -415,7 +441,7 @@
         const existing = cardioLog.find((c) => !c.stravaId && c.type === kind && c.date === date
           && (!isRun || Math.abs((c.distanceMi || 0) - a.distanceMi) <= 0.35));
         if (existing) {
-          cardioLog = cardioLog.map((c) => c === existing ? { ...c, stravaId: a.id, hr: hr || c.hr || null } : c);
+          cardioLog = cardioLog.map((c) => c === existing ? { ...c, stravaId: a.id, startedAt: a.start, elapsedMin: a.elapsedMin || null, hr: hr || c.hr || null } : c);
           merged.push(isRun ? `${a.distanceMi} mi run` : 'Pilates');
           seen.add(a.id);
           continue;
@@ -431,7 +457,7 @@
         const durationMin = isRun ? (a.movingMin || a.elapsedMin) : (a.elapsedMin || a.movingMin);
         if (!durationMin || (isRun && !(a.distanceMi > 0))) { skipped.push(`${a.sportType} "${a.name}" (no distance/time)`); seen.add(a.id); continue; }
         const entry = {
-          id: `s-${a.id}`, stravaId: a.id, type: kind, slot,
+          id: `s-${a.id}`, stravaId: a.id, startedAt: a.start, elapsedMin: a.elapsedMin || null, type: kind, slot,
           kind: isRun ? ((sl && sl.kind) || 'easy') : undefined,
           focus: !isRun ? ((sl && sl.focus) || null) : undefined,
           date,
@@ -450,6 +476,16 @@
         added.push(isRun ? `${a.distanceMi} mi run` : `Pilates${a.name ? ` (${a.name})` : ''}`);
         seen.add(a.id);
       }
+      // Heart-rate recordings onto the session they overlap.
+      const keepHr = [];
+      for (const p of pendingHr) {
+        const span = spanMs(p.start, p.minutes);
+        const target = cardioLog.find((c) => c.stravaId !== p.id && lacksHr(c) && entrySpan(c) && overlapShare(span, entrySpan(c)) >= 0.5);
+        if (target && p.hr) {
+          cardioLog = cardioLog.map((c) => c === target ? { ...c, hr: { ...(c.hr || {}), avg: p.hr.avg, max: p.hr.max, calories: (c.hr && c.hr.calories) || p.hr.calories || null, hrFrom: p.id } } : c);
+          merged.push(`heart rate on ${target.type === 'run' ? `${target.distanceMi} mi run` : (target.className || 'Pilates')}`);
+        } else if (new Date(p.start).getTime() > Date.now() - 2 * 86_400_000) keepHr.push(p);
+      }
       // Attach strength heart rate to the lift logged that day (closest in time).
       // Unmatched ones wait: the lift is often saved after the Strava upload.
       const stillPending = [];
@@ -467,7 +503,7 @@
           ...state,
           cardioLog: cardioLog.slice(0, 1000),
           history,
-          strava: { ...s, connected: true, after: latest, importedIds: Array.from(seen).slice(-500), pendingStrength: stillPending, lastSyncAt: Date.now() },
+          strava: { ...s, connected: true, after: latest, importedIds: Array.from(seen).slice(-500), pendingStrength: stillPending, pendingHr: keepHr, lastSyncAt: Date.now() },
         },
         added, merged, skipped,
       };
@@ -7128,7 +7164,10 @@ Context: I'll have already had ~60g whey from 2 daytime Pure Protein shakes. Bia
         // have something to compare against; after that, only what is new.
         // importedIds stops anything coming in twice.
         const backfill = !st.backfilled90;
-        const after = backfill ? Math.floor(Date.now() / 1000) - 90 * 86_400 : (st.after || Math.floor(new Date(weekStartIso(cur)).getTime() / 1000) - 3600);
+        // Look back 6 h past the newest start already seen: a heart-rate
+        // recording from the phone can start a minute before the machine's
+        // activity and reach Strava after it. importedIds prevents repeats.
+        const after = backfill ? Math.floor(Date.now() / 1000) - 90 * 86_400 : ((st.after ? st.after - 6 * 3600 : 0) || Math.floor(new Date(weekStartIso(cur)).getTime() / 1000) - 3600);
         return fetch(`/api/strava?action=sync&after=${after}${backfill ? '&pages=4' : ''}`, { headers: { 'x-sync-secret': secret } })
           .then(async (r) => {
             const j = await r.json().catch(() => ({}));
