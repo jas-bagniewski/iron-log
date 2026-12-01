@@ -199,12 +199,21 @@ export default async function handler(req, res) {
       const token = await accessToken();
       if (!token) return res.status(409).json({ error: 'not_connected' });
       const after = Math.max(0, parseInt(req.query.after, 10) || 0);
-      const list = await stravaGet(`/athlete/activities?after=${after}&per_page=50`, token);
+      const pages = Math.min(4, Math.max(1, parseInt(req.query.pages, 10) || 1));
+      let list = [];
+      for (let page = 1; page <= pages; page++) {
+        const batch = await stravaGet(`/athlete/activities?after=${after}&per_page=50&page=${page}`, token);
+        list = list.concat(batch);
+        if (batch.length < 50) break;
+      }
       // Calories and device are only on the detailed activity. Fetch them for
-      // a normal batch; skip on a large backfill to stay inside rate limits.
-      const details = list.length <= 15
-        ? await Promise.all(list.map((a) => stravaGet(`/activities/${a.id}`, token).catch(() => null)))
-        : list.map(() => null);
+      // the kinds the app imports, newest first, capped to stay well inside
+      // Strava's 100 reads / 15 min.
+      const wanted = /^(Run|TrailRun|VirtualRun|Pilates|Workout|WeightTraining|Yoga)$/;
+      const detailIds = new Set(list.filter((a) => wanted.test(a.sport_type || a.type || ''))
+        .sort((x, y) => (x.start_date < y.start_date ? 1 : -1)).slice(0, 40).map((a) => a.id));
+      const details = await Promise.all(list.map((a) => detailIds.has(a.id)
+        ? stravaGet(`/activities/${a.id}`, token).catch(() => null) : null));
       const activities = list.map((a, i) => normalize(a, details[i]));
       return res.status(200).json({ activities, fetchedAt: Date.now() });
     }
