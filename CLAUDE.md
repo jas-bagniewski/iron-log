@@ -73,6 +73,7 @@ Tabs: **Today** (next sessions in the sequence + done today + week meters) · **
 - Keep screens calm: one primary action per card, details behind a "Details" toggle or a sheet. Don't add data dumps to Today.
 - Run/Pilates logging is one shared `CardioLogForm` sheet owned by `App`.
 - Strength percentiles: shown big and colour-coded by band (`PCT_BANDS`: Beginner/Novice/Intermediate/Advanced/Elite) with a `PercentileBar` marker, on the overall card (plus a 4-lift strip) and each lift card.
+- **Fitness score (Today hero, `FitnessHero` / `fitnessSnapshot`, 2026-12-01):** one 0–100 number = mean of the pillars with data: Strength (overall percentile), Endurance (estimated VO₂max as a percentile vs approximate population means for men by age, SD 7), Consistency (planned sessions hit over the last 4 full calendar weeks, each discipline capped), Recovery (7-day Oura readiness). Arrows compare with the same calculation 28 days ago. VO₂max: median over 8 weeks of ACSM running cost ÷ %VO₂max from average HR (Swain), max HR = max(208 − 0.7·age, highest seen); without HR, the best run's cost ÷ 0.75 (rough; a race formula on easy runs read ~26 / fitness age 90). Fitness age = the age whose average VO₂max equals yours. Tap → Progress → Overview.
 - Running insight: predicted half via Riegel (T2 = T1 × (13.1/D1)^1.06) from the best 3+ mi run in 8 weeks; pace trends use completed weeks only.
 
 ## Data shape

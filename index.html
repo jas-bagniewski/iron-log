@@ -482,7 +482,7 @@
         where: 'tread', className: null, notes: 'Peloton: 20 min Intro to Pace Targets (Matt Wilpers)', hr: { avg: null, max: null, calories: 251, stravaId: null } },
       // Time of day not known; noon keeps it on the right date in any time zone.
       { id: 'seed-peloton-20261119', type: 'run', local: [2026, 10, 19, 12, 0], distanceMi: 1.87, durationMin: 1.87 * (10 + 42 / 60),
-        where: 'tread', className: null, notes: 'Peloton: 20 min Pop Run (Susie Chan), 1.8% avg incline', hr: { avg: null, max: null, calories: 277, stravaId: null } },
+        where: 'tread', inclinePct: 1.8, className: null, notes: 'Peloton: 20 min Pop Run (Susie Chan), 1.8% avg incline', hr: { avg: null, max: null, calories: 277, stravaId: null } },
       // iFIT shows the finish time; start = finish minus duration.
       { id: 'seed-ifit-20261128-1702', type: 'pilates', local: [2026, 10, 28, 17, 2], distanceMi: null, durationMin: 44 + 54 / 60,
         where: null, className: 'Strong Foundations Full Body', notes: 'iFIT reformer', hr: { avg: null, max: null, calories: 242, stravaId: null } },
@@ -5712,6 +5712,160 @@ Context: I'll have already had ~60g whey from 2 daytime Pure Protein shakes. Bia
     };
     const weekAgeDays = (state) => Math.floor((Date.now() - new Date(weekStartIso(state)).getTime()) / 86_400_000);
 
+    // ============================================================
+    // FITNESS SCORE (Today hero) — one number from four pillars, each 0–100:
+    //   Strength    overall strength percentile (age + bodyweight adjusted)
+    //   Endurance   estimated VO2max as a percentile for men of your age
+    //   Consistency share of the 9 planned weekly sessions, last 4 full weeks
+    //   Recovery    7-day average Oura readiness (left out until there is data)
+    // Score = mean of the pillars that have data. Trends compare with the same
+    // calculation as of 28 days ago (Recovery has no 4-week history).
+    // ============================================================
+    // VO2max, two methods:
+    //  - Heart rate (preferred): oxygen cost of the run's pace and incline
+    //    (ACSM running equation) divided by the share of VO2max implied by the
+    //    average heart rate (Swain: %HRmax = 0.6463 × %VO2max + 37.182). Median
+    //    of runs ≥12 min at 65–95% of max HR. Typically within ~10% of a lab test.
+    //  - Pace only (fallback): the best run's oxygen cost assuming a steady
+    //    (~75% of VO2max) effort. Rough, ±15–20%; heart rate replaces it.
+    // Max HR = the higher of 208 − 0.7 × age (Tanaka) and the highest seen.
+    const VO2_NORMS_MEN = [[25, 54], [35, 49], [45, 46], [55, 42], [65, 38], [75, 34]]; // approx. population means (ml/kg/min)
+    const VO2_SD = 7;
+    const vo2MeanForAge = (age) => {
+      const n = VO2_NORMS_MEN;
+      if (age <= n[0][0]) return n[0][1] + (n[0][0] - age) * 0.4;
+      for (let i = 1; i < n.length; i++) {
+        if (age <= n[i][0]) { const [a0, v0] = n[i - 1], [a1, v1] = n[i]; return v0 + (v1 - v0) * (age - a0) / (a1 - a0); }
+      }
+      return n[n.length - 1][1] - (age - n[n.length - 1][0]) * 0.4;
+    };
+    // Age at which the average man has this VO2max.
+    const fitnessAgeFor = (vo2) => {
+      for (let a = 18; a <= 90; a += 0.5) if (vo2MeanForAge(a) <= vo2) return Math.round(a);
+      return 90;
+    };
+    const normCdf = (z) => { const t = 1 / (1 + 0.2316419 * Math.abs(z)); const d = 0.3989423 * Math.exp(-z * z / 2);
+      const p = d * t * (0.3193815 + t * (-0.3565638 + t * (1.781478 + t * (-1.821256 + t * 1.330274)))); return z > 0 ? 1 - p : p; };
+    const estimateVO2max = (state, asOfMs = Date.now()) => {
+      const age = (state.bodyStats || {}).age || 45;
+      const asOf = dateKey(new Date(asOfMs)), from = dateKey(new Date(asOfMs - 56 * 86_400_000));
+      const runs = (state.cardioLog || []).filter((c) => c.type === 'run' && c.distanceMi > 0 && c.durationMin > 0 && c.date <= asOf && c.date > from);
+      if (!runs.length) return null;
+      const seenMax = runs.reduce((m, r) => Math.max(m, (r.hr && r.hr.max) || 0), 0);
+      const hrMax = Math.max(208 - 0.7 * age, seenMax);
+      const hrEst = runs.filter((r) => r.hr && r.hr.avg && r.durationMin >= 12).map((r) => {
+        const pctHr = (r.hr.avg / hrMax) * 100;
+        if (pctHr < 65 || pctHr > 95) return null;
+        const pctVo2 = (pctHr - 37.182) / 0.6463 / 100;
+        const v = (r.distanceMi * 1609.344) / r.durationMin;
+        const grade = (r.inclinePct || 0) / 100;
+        return (0.2 * v + 0.9 * v * grade + 3.5) / pctVo2;
+      }).filter((x) => x && x > 15 && x < 85).sort((a, b) => a - b);
+      if (hrEst.length) return { vo2: hrEst[Math.floor(hrEst.length / 2)], method: 'hr', n: hrEst.length };
+      // No heart rate: the same oxygen cost of the best run, assuming it was a
+      // steady effort (~75% of VO2max). Rough; a race-effort formula on easy
+      // runs read absurdly low (VO2max ~26, fitness age 90), so not that.
+      const best = runs.filter((r) => r.distanceMi >= 1.5 && r.durationMin >= 12).reduce((m, r) => {
+        const v = (r.distanceMi * 1609.344) / r.durationMin;
+        return Math.max(m, (0.2 * v + 0.9 * v * ((r.inclinePct || 0) / 100) + 3.5) / 0.75);
+      }, 0);
+      return best ? { vo2: best, method: 'pace', n: runs.length } : null;
+    };
+    // Planned sessions hit over the 4 complete calendar weeks before asOf.
+    const consistencyAsOf = (state, asOfMs = Date.now()) => {
+      const d = new Date(asOfMs);
+      const mon = new Date(d.getFullYear(), d.getMonth(), d.getDate()); mon.setDate(mon.getDate() - ((mon.getDay() + 6) % 7));
+      const cardio = state.cardioLog || [];
+      const liftDates = (state.history || []).filter((h) => h.completedAt).map((h) => dateKey(new Date(h.completedAt)));
+      let total = 0;
+      for (let i = 1; i <= 4; i++) {
+        const s = new Date(mon); s.setDate(s.getDate() - 7 * i);
+        const e = new Date(s); e.setDate(e.getDate() + 7);
+        const sk = dateKey(s), ek = dateKey(e);
+        const inWk = (k) => k >= sk && k < ek;
+        const lift = liftDates.filter(inWk).length;
+        const run = cardio.filter((c) => c.type === 'run' && inWk(c.date)).length;
+        const pil = cardio.filter((c) => c.type === 'pilates' && inWk(c.date)).length;
+        total += (Math.min(lift, 4) + Math.min(run, 3) + Math.min(pil, 2)) / 9;
+      }
+      const anyData = liftDates.length + cardio.length > 0;
+      return anyData ? Math.round((total / 4) * 100) : null;
+    };
+    const recoveryScore = (state) => {
+      const o = state.oura;
+      if (!o || !o.last_sync_at || Date.now() - o.last_sync_at > 3 * 86_400_000) return null;
+      const xs = (o.days || []).map((d) => d.readiness_score).filter((x) => typeof x === 'number');
+      return xs.length ? Math.round(xs.reduce((a, b) => a + b, 0) / xs.length) : null;
+    };
+    const fitnessSnapshot = (state, asOfMs = Date.now()) => {
+      const age = (state.bodyStats || {}).age || 45;
+      const cut = new Date(asOfMs).toISOString();
+      const past = { ...state, history: (state.history || []).filter((h) => h.completedAt && h.completedAt <= cut) };
+      const strength = overallStrengthPercentile(past);
+      const vo2 = estimateVO2max(state, asOfMs);
+      const endurance = vo2 ? Math.round(normCdf((vo2.vo2 - vo2MeanForAge(age)) / VO2_SD) * 100) : null;
+      const consistency = consistencyAsOf(state, asOfMs);
+      const recovery = asOfMs >= Date.now() - 86_400_000 ? recoveryScore(state) : null;
+      const pillars = { strength, endurance, consistency, recovery };
+      const vals = Object.values(pillars).filter((v) => v != null);
+      return { score: vals.length ? Math.round(vals.reduce((a, b) => a + b, 0) / vals.length) : null, pillars, vo2, age,
+        fitnessAge: vo2 ? fitnessAgeFor(vo2.vo2) : null };
+    };
+    const scoreBand = (s) => s >= 80 ? { label: 'Excellent', text: 'text-green-400' } : s >= 65 ? { label: 'Very good', text: 'text-sky-300' }
+      : s >= 50 ? { label: 'Good', text: 'text-amber-300' } : s >= 35 ? { label: 'Fair', text: 'text-orange-300' } : { label: 'Building', text: 'text-neutral-400' };
+    const FitnessHero = ({ state, onOpen }) => {
+      const now = fitnessSnapshot(state);
+      const then = fitnessSnapshot(state, Date.now() - 28 * 86_400_000);
+      if (now.score == null) return null;
+      const band = scoreBand(now.score);
+      const arrow = (a, b) => {
+        if (a == null || b == null) return null;
+        const d = a - b;
+        if (Math.abs(d) < 1) return <span className="text-neutral-600">–</span>;
+        return <span className={d > 0 ? 'text-green-400' : 'text-red-400'}>{d > 0 ? '▲' : '▼'}{Math.abs(Math.round(d))}</span>;
+      };
+      const tiles = [
+        ['Strength', now.pillars.strength, then.pillars.strength, 'text-orange-400'],
+        ['Endurance', now.pillars.endurance, then.pillars.endurance, 'text-sky-400'],
+        ['Consistency', now.pillars.consistency, then.pillars.consistency, 'text-neutral-200'],
+        ['Recovery', now.pillars.recovery, null, 'text-violet-400'],
+      ];
+      return (
+        <Card className="p-5 mb-3" onClick={onOpen}>
+          <div className="flex items-start justify-between">
+            <div>
+              <div className="text-[12px] text-neutral-500 mb-1">Fitness score</div>
+              <div className="flex items-baseline gap-2">
+                <div className="font-mono text-5xl font-bold text-neutral-50 leading-none">{now.score}</div>
+                <div className="text-[13px] font-mono">{arrow(now.score, then.score)}</div>
+              </div>
+              <div className={`text-[13px] font-semibold mt-1.5 ${band.text}`}>{band.label}</div>
+            </div>
+            {now.fitnessAge != null && (
+              <div className="text-right">
+                <div className="text-[12px] text-neutral-500 mb-1">Fitness age</div>
+                <div className={`font-mono text-3xl font-bold leading-none ${now.fitnessAge < now.age ? 'text-green-400' : 'text-neutral-50'}`}>{now.fitnessAge}</div>
+                <div className="text-[11px] text-neutral-500 mt-1.5">you're {now.age}</div>
+              </div>
+            )}
+          </div>
+          <div className="grid grid-cols-4 gap-2 mt-5">
+            {tiles.map(([label, v, prev, color]) => (
+              <div key={label} className="bg-neutral-900/70 border border-neutral-800 rounded-xl px-0.5 py-2.5 text-center">
+                <div className="text-[10px] tracking-tight text-neutral-500 whitespace-nowrap overflow-hidden">{label}</div>
+                <div className={`font-mono text-lg font-bold leading-tight mt-0.5 ${v == null ? 'text-neutral-600' : color}`}>{v == null ? '—' : v}</div>
+                <div className="text-[10px] font-mono h-3.5">{arrow(v, prev)}</div>
+              </div>
+            ))}
+          </div>
+          <div className="text-[11px] text-neutral-600 mt-3 leading-snug">
+            {now.vo2 ? `VO₂max ~${Math.round(now.vo2.vo2)} ${now.vo2.method === 'hr' ? `from heart rate on ${now.vo2.n} run${now.vo2.n > 1 ? 's' : ''}` : 'from run pace only (rough until runs have heart rate)'}. ` : 'Endurance needs a run in the last 8 weeks. '}
+            {now.pillars.recovery == null ? 'Recovery starts with Oura data. ' : ''}Arrows: vs 4 weeks ago.
+          </div>
+        </Card>
+      );
+    };
+
     const TodayView = ({ state, syncStatus, onSettings, onStartLift, onOpenCardio, onCoach, onGo }) => {
       const now = new Date();
       const groups = nextGroups(state);
@@ -5740,6 +5894,8 @@ Context: I'll have already had ~60g whey from 2 daytime Pure Protein shakes. Bia
                 <span className={`absolute top-0.5 right-0.5 w-2 h-2 rounded-full ${syncDot} ring-2 ring-black`} />
               </button>
             } />
+
+          <FitnessHero state={state} onOpen={() => onGo('progress', 'overview')} />
 
           <Card className="p-4 mb-3" onClick={() => onGo('plan')}>
             <div className="flex items-center justify-between mb-4">
