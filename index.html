@@ -480,6 +480,9 @@
     const SEEDED_CARDIO = [
       { id: 'seed-peloton-20261129-1910', type: 'run', local: [2026, 10, 29, 19, 10], distanceMi: 1.86, durationMin: 1.86 * (10 + 43 / 60),
         where: 'tread', className: null, notes: 'Peloton: 20 min Intro to Pace Targets (Matt Wilpers)', hr: { avg: null, max: null, calories: 251, stravaId: null } },
+      // Time of day not known; noon keeps it on the right date in any time zone.
+      { id: 'seed-peloton-20261119', type: 'run', local: [2026, 10, 19, 12, 0], distanceMi: 1.87, durationMin: 1.87 * (10 + 42 / 60),
+        where: 'tread', className: null, notes: 'Peloton: 20 min Pop Run (Susie Chan), 1.8% avg incline', hr: { avg: null, max: null, calories: 277, stravaId: null } },
     ];
     const applySeededCardio = (state) => {
       const done = new Set(state.seededIds || []);
