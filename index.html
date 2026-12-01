@@ -5792,6 +5792,21 @@ Context: I'll have already had ~60g whey from 2 daytime Pure Protein shakes. Bia
       });
       return out;
     };
+    // Today's suggestion skips a discipline already done today: after a run,
+    // "Next up" is a lift or Pilates, and the next run waits in "After that".
+    // Plan order still decides which group comes first among the rest. If
+    // only same-discipline sessions are left, they are shown anyway.
+    const todayGroups = (state) => {
+      const groups = nextGroups(state);
+      const doneD = new Set(doneTodayItems(state).map((x) => x.d));
+      const fresh = (it) => !doneD.has(it.d);
+      const pick = groups.find((g) => g.items.some((it) => fresh(it) && !it.optional));
+      if (!pick) return { current: groups[0], after: groups[1], repeat: !!groups[0] };
+      const current = { ...pick, items: pick.items.filter(fresh) };
+      const shown = new Set(current.items.map((it) => it.id));
+      const rest = groups.map((g) => ({ ...g, items: g.items.filter((it) => !shown.has(it.id)) })).filter((g) => g.items.some((it) => !it.optional));
+      return { current, after: rest[0], repeat: false };
+    };
     const liftedToday = (state) => (state.history || []).some((h) => h.completedAt && dateKey(new Date(h.completedAt)) === todayKey());
     const doneTodayItems = (state) => {
       const today = todayKey();
@@ -5979,9 +5994,7 @@ Context: I'll have already had ~60g whey from 2 daytime Pure Protein shakes. Bia
 
     const TodayView = ({ state, syncStatus, onSettings, onStartLift, onOpenCardio, onCoach, onGo }) => {
       const now = new Date();
-      const groups = nextGroups(state);
-      const current = groups[0];
-      const after = groups[1];
+      const { current, after, repeat } = todayGroups(state);
       const doneToday = doneTodayItems(state);
       const lifted = liftedToday(state);
       const totals = weekTotals(state);
@@ -6051,7 +6064,9 @@ Context: I'll have already had ~60g whey from 2 daytime Pure Protein shakes. Bia
           </SectionLabel>
           {current ? current.items.map((it) => (
             <BlockCard key={it.id} it={it} state={state} onStartLift={onStartLift} onOpenCardio={onOpenCardio}
-              note={it.kind === 'lift' && lifted ? "You've already lifted today. Best saved for tomorrow." : null} />
+              note={it.kind === 'lift' && lifted ? "You've already lifted today. Best saved for tomorrow."
+                : repeat && it.d === 'run' ? "You've already run today. Best saved for another day."
+                : repeat && it.d === 'pilates' ? "You've already done Pilates today." : null} />
           )) : (
             <Card className="p-6 mb-3">
               <Check size={22} className="text-green-400 mb-3" strokeWidth={3} />
@@ -6110,8 +6125,8 @@ Context: I'll have already had ~60g whey from 2 daytime Pure Protein shakes. Bia
       const totals = weekTotals(state);
       const started = new Date(weekStartIso(state));
       const age = weekAgeDays(state);
-      const groups = nextGroups(state);
-      const nextIdx = groups[0] ? groups[0].idx : null;
+      const nextGroup = todayGroups(state).current; // same suggestion as Today
+      const nextIdx = nextGroup ? nextGroup.idx : null;
       const openItems = openIdx != null ? resolvePlanDay(openIdx, state) : [];
       const waves = [1, 2, 3, 4].map((w) => ({ w, label: ['5s', '3s', 'PR', 'Deload'][w - 1] }));
       const liftsLeft = DAY_ORDER.filter((d) => !(state.completedThisWeek || {})[d]).map((d) => DAY_TEMPLATES[d].name);
