@@ -5798,7 +5798,20 @@ Context: I'll have already had ~60g whey from 2 daytime Pure Protein shakes. Bia
     };
     const normCdf = (z) => { const t = 1 / (1 + 0.2316419 * Math.abs(z)); const d = 0.3989423 * Math.exp(-z * z / 2);
       const p = d * t * (0.3193815 + t * (-0.3565638 + t * (1.781478 + t * (-1.821256 + t * 1.330274)))); return z > 0 ? 1 - p : p; };
+    // Oura's Cardio Capacity, when the ring has produced one in the last 60
+    // days (it needs Oura's outdoor walking test). Preferred over estimates
+    // from runs: Peloton does not send heart rate on to Strava, so most runs
+    // carry none.
+    const ouraVo2 = (state, asOfMs = Date.now()) => {
+      const v = state.oura && state.oura.vo2_max;
+      if (!v || typeof v.value !== 'number' || !v.day) return null;
+      const t = new Date(`${v.day}T12:00:00`).getTime();
+      if (t > asOfMs || asOfMs - t > 60 * 86_400_000) return null;
+      return { vo2: v.value, method: 'oura', day: v.day };
+    };
     const estimateVO2max = (state, asOfMs = Date.now()) => {
+      const fromOura = ouraVo2(state, asOfMs);
+      if (fromOura) return fromOura;
       const age = (state.bodyStats || {}).age || 45;
       const asOf = dateKey(new Date(asOfMs)), from = dateKey(new Date(asOfMs - 56 * 86_400_000));
       const runs = (state.cardioLog || []).filter((c) => c.type === 'run' && c.distanceMi > 0 && c.durationMin > 0 && c.date <= asOf && c.date > from);
@@ -5914,8 +5927,10 @@ Context: I'll have already had ~60g whey from 2 daytime Pure Protein shakes. Bia
             ))}
           </div>
           <div className="text-[11px] text-neutral-600 mt-3 leading-snug">
-            {now.vo2 ? `VO₂max ~${Math.round(now.vo2.vo2)} ${now.vo2.method === 'hr' ? `from heart rate on ${now.vo2.n} run${now.vo2.n > 1 ? 's' : ''}` : (now.vo2.easyHr ? 'from run pace for now: heart rate only counts on harder runs (above 75% of max), like tempo or intervals' : 'from run pace only (rough until runs have heart rate)')}. ` : 'Endurance needs a run in the last 8 weeks. '}
-            {now.pillars.recovery == null ? 'Recovery starts with Oura data. ' : ''}Arrows: vs 4 weeks ago.
+            {now.vo2 ? `VO₂max ~${Math.round(now.vo2.vo2)} ${now.vo2.method === 'oura' ? `from Oura Cardio Capacity (${parseDateKey(now.vo2.day).toLocaleDateString(undefined, { month: 'short', day: 'numeric' })})` : now.vo2.method === 'hr' ? `from heart rate on ${now.vo2.n} run${now.vo2.n > 1 ? 's' : ''}` : (now.vo2.easyHr ? 'from run pace for now: heart rate only counts on harder runs (above 75% of max), like tempo or intervals' : 'from run pace only (rough until runs have heart rate)')}. ` : 'Endurance needs a run in the last 8 weeks. '}
+            {state.oura && state.oura.cardio_age && typeof state.oura.cardio_age.value === 'number' ? `Oura cardiovascular age ${state.oura.cardio_age.value}. ` : ''}
+            {now.pillars.recovery == null ? 'Recovery starts with Oura data. ' : ''}
+            {now.vo2 && now.vo2.method !== 'oura' ? 'Do Oura\'s walking test (Cardio Capacity) for a better VO₂max. ' : ''}Arrows: vs 4 weeks ago.
           </div>
         </Card>
       );
