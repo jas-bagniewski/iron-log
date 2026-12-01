@@ -359,6 +359,122 @@
       : `${(CARDIO_SLOTS[c.slot] && CARDIO_SLOTS[c.slot].label.replace(' (optional)', '')) || 'Run'}${c.where === 'road' ? ' · Road' : c.where === 'tread' ? ' · Tread' : ''}`;
 
     // ============================================================
+    // STRAVA IMPORT
+    // ============================================================
+    // Tread+ (Peloton) and the Ultra 1 reformer (iFIT) post to Strava; the
+    // server (/api/strava?action=sync) returns activities since a cursor and
+    // this turns them into log entries. Pure: state in, state out.
+    //   Run / TrailRun / VirtualRun -> run entry, slotted into this week's plan
+    //   Pilates (or a reformer/iFIT workout) -> Pilates entry
+    //   WeightTraining -> heart rate attached to that day's lift session
+    // A manual entry for the same day and type is merged (keeps your slot,
+    // effort and notes, adds Strava's numbers) instead of duplicated.
+    const STRAVA_RUN_TYPES = ['Run', 'TrailRun', 'VirtualRun'];
+    const stravaKind = (a) => {
+      const name = `${a.name || ''}`;
+      if (STRAVA_RUN_TYPES.includes(a.sportType)) return 'run';
+      if (a.sportType === 'Pilates' || /pilates|reformer|barre/i.test(name)) return 'pilates';
+      if (a.sportType === 'Workout' && /ifit|nordictrack|ultra/i.test(a.deviceName || '')) return 'pilates';
+      if (a.sportType === 'WeightTraining' || (a.sportType === 'Workout' && /weight|strength|lift|tonal/i.test(name))) return 'strength';
+      return null;
+    };
+    const stravaHr = (a) => (a.avgHr || a.maxHr || a.calories)
+      ? { avg: a.avgHr || null, max: a.maxHr || null, calories: a.calories || null, stravaId: a.id }
+      : null;
+    // Which open run slot an imported run fills this week. Long only when it is
+    // long enough to be the long run; quality by name or pace; else easy.
+    const pickRunSlot = (a, state, taken) => {
+      const open = (id) => !taken.has(id);
+      const longRx = prescribeCardio('long-sat', state);
+      const longMin = longRx && longRx.distanceMi ? longRx.distanceMi * 0.7 : 7;
+      const pace = a.distanceMi > 0 && a.movingMin ? a.movingMin / a.distanceMi : null;
+      const looksQuality = /tempo|interval|progress|stride|speed|hill|fartlek|threshold/i.test(a.name || '')
+        || (pace && pace < 9.75 && a.distanceMi >= 2);
+      if (a.distanceMi >= longMin && open('long-sat')) return 'long-sat';
+      if (looksQuality && open('quality-wed')) return 'quality-wed';
+      for (const id of ['easy-mon', 'easy-thu', 'quality-wed']) if (open(id)) return id;
+      return null; // extra run: still counts toward the week's miles
+    };
+    const importStrava = (state, activities) => {
+      const s = state.strava || {};
+      const seen = new Set(s.importedIds || []);
+      const ws = weekStartIso(state);
+      let cardioLog = [...(state.cardioLog || [])];
+      let history = state.history || [];
+      let pending = [...(s.pendingStrength || [])];
+      const added = [], merged = [], skipped = [];
+      const sorted = [...activities].sort((x, y) => (x.start < y.start ? -1 : 1));
+      for (const a of sorted) {
+        if (seen.has(a.id)) continue;
+        const kind = stravaKind(a);
+        const date = (a.startLocal || a.start || '').slice(0, 10);
+        if (!kind) { skipped.push(`${a.sportType}${a.name ? ` "${a.name}"` : ''}`); seen.add(a.id); continue; }
+        if (kind === 'strength') { pending.push({ date, start: a.start, hr: stravaHr(a), name: a.name }); seen.add(a.id); continue; }
+        const isRun = kind === 'run';
+        const hr = stravaHr(a);
+        const existing = cardioLog.find((c) => !c.stravaId && c.type === kind && c.date === date
+          && (!isRun || Math.abs((c.distanceMi || 0) - a.distanceMi) <= 0.35));
+        if (existing) {
+          cardioLog = cardioLog.map((c) => c === existing ? { ...c, stravaId: a.id, hr: hr || c.hr || null } : c);
+          merged.push(isRun ? `${a.distanceMi} mi run` : 'Pilates');
+          seen.add(a.id);
+          continue;
+        }
+        const thisWeek = a.start >= ws;
+        const taken = new Set(cardioLog.filter((c) => inCurrentWeek(c, ws) && c.slot).map((c) => c.slot));
+        let slot = null;
+        if (thisWeek) {
+          slot = isRun ? pickRunSlot(a, state, taken)
+            : ['pilates-tue', 'pilates-fri'].find((id) => !taken.has(id)) || null;
+        }
+        const sl = slot ? CARDIO_SLOTS[slot] : null;
+        const durationMin = isRun ? (a.movingMin || a.elapsedMin) : (a.elapsedMin || a.movingMin);
+        if (!durationMin || (isRun && !(a.distanceMi > 0))) { skipped.push(`${a.sportType} "${a.name}" (no distance/time)`); seen.add(a.id); continue; }
+        const entry = {
+          id: `s-${a.id}`, stravaId: a.id, type: kind, slot,
+          kind: isRun ? ((sl && sl.kind) || 'easy') : undefined,
+          focus: !isRun ? ((sl && sl.focus) || null) : undefined,
+          date,
+          distanceMi: isRun ? a.distanceMi : null,
+          durationMin: Math.round(durationMin * 60) / 60,
+          where: isRun ? (a.indoor ? 'tread' : 'road') : null,
+          rpe: null,
+          className: !isRun ? (a.name || null) : null,
+          notes: '',
+          loggedAt: a.start,
+          ...(thisWeek ? { tw: ws } : {}),
+          source: 'strava',
+          hr,
+        };
+        cardioLog.push(entry);
+        added.push(isRun ? `${a.distanceMi} mi run` : `Pilates${a.name ? ` (${a.name})` : ''}`);
+        seen.add(a.id);
+      }
+      // Attach strength heart rate to the lift logged that day (closest in time).
+      // Unmatched ones wait: the lift is often saved after the Strava upload.
+      const stillPending = [];
+      for (const p of pending) {
+        const sameDay = history.filter((h) => h.completedAt && dateKey(new Date(h.completedAt)) === p.date && !h.hr);
+        if (!sameDay.length || !p.hr) { if (p.hr && p.date >= dateKey(new Date(Date.now() - 3 * 86_400_000))) stillPending.push(p); continue; }
+        const target = sameDay.sort((x, y) => Math.abs(new Date(x.completedAt) - new Date(p.start)) - Math.abs(new Date(y.completedAt) - new Date(p.start)))[0];
+        history = history.map((h) => h === target ? { ...h, hr: p.hr } : h);
+        merged.push(`heart rate on ${(DAY_TEMPLATES[target.dayId] || {}).name || 'lift'}`);
+      }
+      cardioLog.sort((x, y) => (x.date === y.date ? (x.loggedAt < y.loggedAt ? 1 : -1) : (x.date < y.date ? 1 : -1)));
+      const latest = activities.reduce((m, a) => Math.max(m, Math.floor(new Date(a.start).getTime() / 1000)), s.after || 0);
+      return {
+        state: {
+          ...state,
+          cardioLog: cardioLog.slice(0, 1000),
+          history,
+          strava: { ...s, connected: true, after: latest, importedIds: Array.from(seen).slice(-500), pendingStrength: stillPending, lastSyncAt: Date.now() },
+        },
+        added, merged, skipped,
+      };
+    };
+    const fmtHr = (hr) => hr && hr.avg ? ` · ♥ ${hr.avg}` : '';
+
+    // ============================================================
     // SESSION BUILDING
     // ============================================================
     const buildMainSets = (tm, week, isVolume) => {
@@ -4594,6 +4710,11 @@ Context: I'll have already had ~60g whey from 2 daytime Pure Protein shakes. Bia
           <div className="text-sm text-neutral-500 mb-6 font-mono">
             C{session.cycle}·W{session.week} · {session.weekLabel} · {session.completedAt ? new Date(session.completedAt).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' }) : '—'}
           </div>
+          {session.hr && session.hr.avg && (
+            <div className="text-sm text-neutral-400 -mt-4 mb-6 font-mono">
+              ♥ avg {session.hr.avg}{session.hr.max ? ` · max ${session.hr.max}` : ''}{session.hr.calories ? ` · ${session.hr.calories} cal` : ''} <span className="text-neutral-600">(Strava)</span>
+            </div>
+          )}
 
           <div className="grid grid-cols-3 gap-2 mb-4">
             <div className="bg-neutral-950 border border-neutral-800 rounded-lg p-3">
@@ -5004,7 +5125,79 @@ Context: I'll have already had ~60g whey from 2 daytime Pure Protein shakes. Bia
     // ============================================================
     // SETTINGS VIEW
     // ============================================================
-    const SettingsView = ({ state, syncStatus, onBack, onUpdateState, onResync }) => {
+    // Strava connection (Settings). Tokens live server-side; state.strava only
+    // records that it is connected and what has been imported.
+    const StravaCard = ({ state, onUpdateState, onStravaSync }) => {
+      const [busy, setBusy] = useState(false);
+      const [msg, setMsg] = useState(null);
+      const st = state.strava || {};
+      const secret = cloudSync.getSecret();
+      const connect = () => {
+        if (!secret) { setMsg('Set your sync secret first.'); return; }
+        window.location.href = `/api/strava?action=auth&secret=${encodeURIComponent(secret)}`;
+      };
+      const syncNow = async () => {
+        if (!secret) { setMsg('Set your sync secret first.'); return; }
+        setBusy(true); setMsg(null);
+        const r = await onStravaSync();
+        setBusy(false);
+        if (!r) { setMsg('Already syncing, try again in a moment.'); return; }
+        if (r.notConnected) { setMsg('Not connected yet. Tap Connect Strava.'); return; }
+        if (r.error) { setMsg(r.error); return; }
+        const parts = [];
+        if (r.added.length) parts.push(`Added ${r.added.join(', ')}`);
+        if (r.merged.length) parts.push(`Updated ${r.merged.join(', ')}`);
+        if (r.skipped.length) parts.push(`Not recognised: ${r.skipped.join(', ')}`);
+        setMsg(parts.length ? parts.join('. ') + '.' : 'Up to date. Nothing new on Strava.');
+      };
+      const disconnect = async () => {
+        if (!window.confirm('Disconnect Strava? Workouts already imported stay in your log.')) return;
+        setBusy(true);
+        try {
+          await fetch('/api/strava?action=disconnect', { method: 'POST', headers: { 'x-sync-secret': secret } });
+          onUpdateState({ ...state, strava: { ...st, connected: false } });
+          setMsg('Disconnected.');
+        } catch (e) { setMsg(String(e.message || e)); }
+        setBusy(false);
+      };
+      return (
+        <div className="bg-neutral-950 border border-neutral-800 rounded-xl p-5 mb-4">
+          <div className="flex items-center justify-between mb-3">
+            <div className="text-xs uppercase tracking-[0.2em] text-neutral-500 font-mono">STRAVA</div>
+            {st.connected && (
+              <div className="text-[10px] uppercase tracking-wider text-green-400 font-mono">
+                Connected{st.lastSyncAt ? ` · synced ${formatRelative(st.lastSyncAt)}` : ''}
+              </div>
+            )}
+          </div>
+          <div className="text-sm text-neutral-400 mb-4">
+            Runs from the Tread+ and Pilates from the reformer come in from Strava automatically when the app opens, with heart rate. Lifts recorded in Strava as Weight Training add heart rate to that day's lift.
+          </div>
+          {st.connected ? (
+            <div className="flex gap-2">
+              <button onClick={syncNow} disabled={busy} className="flex-1 py-2 rounded-lg bg-orange-500 text-black uppercase tracking-wider text-xs font-bold hover:bg-orange-400 disabled:opacity-40">
+                {busy ? 'Syncing…' : 'Sync now'}
+              </button>
+              <button onClick={disconnect} disabled={busy} className="py-2 px-4 rounded-lg border border-neutral-800 text-neutral-400 uppercase tracking-wider text-xs font-semibold hover:bg-neutral-900">
+                Disconnect
+              </button>
+            </div>
+          ) : (
+            <div className="flex gap-2">
+              <button onClick={connect} className="flex-1 py-2 rounded-lg bg-orange-500 text-black uppercase tracking-wider text-xs font-bold hover:bg-orange-400">
+                Connect Strava
+              </button>
+              <button onClick={syncNow} disabled={busy} className="py-2 px-4 rounded-lg border border-neutral-800 text-neutral-400 uppercase tracking-wider text-xs font-semibold hover:bg-neutral-900 disabled:opacity-40">
+                {busy ? 'Checking…' : 'Check'}
+              </button>
+            </div>
+          )}
+          {msg && <div className="text-[12px] text-neutral-400 mt-3 leading-snug">{msg}</div>}
+        </div>
+      );
+    };
+
+    const SettingsView = ({ state, syncStatus, onBack, onUpdateState, onResync, onStravaSync }) => {
       const [showReset, setShowReset] = useState(false);
       const [secretInput, setSecretInput] = useState(cloudSync.getSecret() || '');
       const [secretSaved, setSecretSaved] = useState(false);
@@ -5122,6 +5315,8 @@ Context: I'll have already had ~60g whey from 2 daytime Pure Protein shakes. Bia
               Force pull from cloud
             </button>
           </div>
+
+          <StravaCard state={state} onUpdateState={onUpdateState} onStravaSync={onStravaSync} />
 
           <div className="bg-neutral-950 border border-neutral-800 rounded-xl p-5 mb-4">
             <div className="text-xs uppercase tracking-[0.2em] text-neutral-500 font-mono mb-3">COACH SHARE LINK</div>
@@ -5370,8 +5565,8 @@ Context: I'll have already had ~60g whey from 2 daytime Pure Protein shakes. Bia
       }
       const e = it.entry;
       return e.type === 'run'
-        ? `${e.distanceMi} mi · ${fmtHMS(e.durationMin)} · ${fmtPace(e.durationMin / e.distanceMi)}/mi`
-        : `${Math.round(e.durationMin)} min${e.className ? ` · ${e.className}` : ''}`;
+        ? `${e.distanceMi} mi · ${fmtHMS(e.durationMin)} · ${fmtPace(e.durationMin / e.distanceMi)}/mi${fmtHr(e.hr)}`
+        : `${Math.round(e.durationMin)} min${e.className ? ` · ${e.className}` : ''}${fmtHr(e.hr)}`;
     };
 
     // ============================================================
@@ -5474,7 +5669,7 @@ Context: I'll have already had ~60g whey from 2 daytime Pure Protein shakes. Bia
           result: (() => { const am = (h.mainSets || []).find((x) => x.isAmrap && x.actualReps); return am ? `Top set ${am.weight} × ${am.actualReps}` : 'Done'; })() }));
       const cardio = (state.cardioLog || []).filter((c) => c.date === today)
         .map((c) => ({ key: c.id, d: c.type === 'run' ? 'run' : 'pilates', entry: c, title: c.type === 'run' ? cardioEntryTitle(c) : (c.className || c.focus || 'Pilates'),
-          result: c.type === 'run' ? `${c.distanceMi} mi · ${fmtPace(c.durationMin / c.distanceMi)}/mi` : `${Math.round(c.durationMin)} min` }));
+          result: (c.type === 'run' ? `${c.distanceMi} mi · ${fmtPace(c.durationMin / c.distanceMi)}/mi` : `${Math.round(c.durationMin)} min`) + fmtHr(c.hr) }));
       return [...lifts, ...cardio];
     };
     const weekAgeDays = (state) => Math.floor((Date.now() - new Date(weekStartIso(state)).getTime()) / 86_400_000);
@@ -5780,7 +5975,7 @@ Context: I'll have already had ~60g whey from 2 daytime Pure Protein shakes. Bia
           className: !isRun ? f.className.trim() : null,
           notes: f.notes.trim(),
           loggedAt: (initial && initial.loggedAt) || new Date().toISOString(),
-          source: 'manual',
+          source: (initial && initial.source) || 'manual',
         });
       };
       const field = 'w-full bg-neutral-900 border border-neutral-800 focus:border-neutral-500 rounded-xl px-4 h-12 text-[16px] text-neutral-50 outline-none';
@@ -6465,6 +6660,44 @@ Context: I'll have already had ~60g whey from 2 daytime Pure Protein shakes. Bia
         };
       }, []);
 
+      // Strava: pull new activities on open and on return from background,
+      // at most every 10 min, and only after the cloud pull has landed (or the
+      // import would be overwritten by the cloud copy). Not connected = quiet.
+      const stravaBusyRef = React.useRef(false);
+      const stravaTriedRef = React.useRef(0);
+      const runStravaSync = (force) => {
+        const secret = cloudSync.getSecret();
+        const cur = stateRef.current;
+        if (!secret || !cur || stravaBusyRef.current) return Promise.resolve(null);
+        if (!force && Date.now() - stravaTriedRef.current < 10 * 60_000) return Promise.resolve(null);
+        stravaBusyRef.current = true;
+        stravaTriedRef.current = Date.now();
+        const st = cur.strava || {};
+        // First sync starts at this training week, so this week's sessions land in the plan.
+        const after = st.after || Math.floor(new Date(weekStartIso(cur)).getTime() / 1000) - 3600;
+        return fetch(`/api/strava?action=sync&after=${after}`, { headers: { 'x-sync-secret': secret } })
+          .then(async (r) => {
+            const j = await r.json().catch(() => ({}));
+            if (r.status === 409) {
+              if (st.connected) setState((prev) => ({ ...prev, strava: { ...(prev.strava || {}), connected: false } }));
+              return { notConnected: true };
+            }
+            if (!r.ok) return { error: j.error || `HTTP ${r.status}` };
+            const acts = j.activities || [];
+            const preview = importStrava(stateRef.current, acts);
+            setState((prev) => importStrava(prev, acts).state);
+            return preview;
+          })
+          .catch((e) => ({ error: String(e.message || e) }))
+          .finally(() => { stravaBusyRef.current = false; });
+      };
+      useEffect(() => { if (syncStatus === 'synced') runStravaSync(false); }, [syncStatus]);
+      useEffect(() => {
+        const onVis = () => { if (document.visibilityState === 'visible' && syncStatus === 'synced') runStravaSync(false); };
+        document.addEventListener('visibilitychange', onVis);
+        return () => document.removeEventListener('visibilitychange', onVis);
+      }, [syncStatus]);
+
       useEffect(() => {
         const loader = document.getElementById('loader');
         if (loader) loader.classList.add('hide');
@@ -6571,7 +6804,7 @@ Context: I'll have already had ~60g whey from 2 daytime Pure Protein shakes. Bia
           {view === 'coach' && <CoachView state={state} onUpdateState={setState} />}
           {view === 'session' && activeDayId && <SessionView state={state} dayId={activeDayId} onComplete={handleComplete} onCancel={handleCancel} onUpdateState={setState} />}
           {view === 'complete' && completionSummary && <SessionCompleteView summary={completionSummary} onDone={handleSummaryDone} />}
-          {view === 'settings' && <SettingsView state={state} syncStatus={syncStatus} onBack={() => go('today')} onUpdateState={setState} onResync={handleResync} />}
+          {view === 'settings' && <SettingsView state={state} syncStatus={syncStatus} onBack={() => go('today')} onUpdateState={setState} onResync={handleResync} onStravaSync={() => runStravaSync(true)} />}
           {tabBarVisible && <TabBar current={view} onChange={(v) => go(v)} />}
           <CardioLogForm open={!!cardioForm} initial={cardioForm} onCancel={() => setCardioForm(null)} onSave={saveCardio} onDelete={deleteCardio} />
         </div>
