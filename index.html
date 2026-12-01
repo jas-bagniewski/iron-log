@@ -473,6 +473,34 @@
       };
     };
     const fmtHr = (hr) => hr && hr.avg ? ` · ♥ ${hr.avg}` : '';
+    // Sessions added on the owner's behalf from screenshots of another app
+    // (before Strava sync existed for them). Applied once each after the
+    // cloud pull; `state.seededIds` remembers them so deleting one in the app
+    // keeps it deleted. Times are the owner's local wall clock.
+    const SEEDED_CARDIO = [
+      { id: 'seed-peloton-20261129-1910', type: 'run', local: [2026, 10, 29, 19, 10], distanceMi: 1.86, durationMin: 1.86 * (10 + 43 / 60),
+        where: 'tread', className: null, notes: 'Peloton: 20 min Intro to Pace Targets (Matt Wilpers)', hr: { avg: null, max: null, calories: 251, stravaId: null } },
+    ];
+    const applySeededCardio = (state) => {
+      const done = new Set(state.seededIds || []);
+      const todo = SEEDED_CARDIO.filter((e) => !done.has(e.id) && !(state.cardioLog || []).some((c) => c.id === e.id));
+      if (!todo.length) return state;
+      const ws = weekStartIso(state);
+      let cardioLog = [...(state.cardioLog || [])];
+      todo.forEach((e) => {
+        const at = new Date(...e.local);
+        const loggedAt = at.toISOString();
+        const thisWeek = loggedAt >= ws;
+        const taken = new Set(cardioLog.filter((c) => inCurrentWeek(c, ws) && c.slot).map((c) => c.slot));
+        const slot = thisWeek && e.type === 'run' ? (['easy-mon', 'easy-thu'].find((id) => !taken.has(id)) || null) : null;
+        const { local, ...rest } = e;
+        cardioLog.push({ ...rest, slot, kind: e.type === 'run' ? 'easy' : undefined, date: dateKey(at), rpe: null, notes: e.notes || '',
+          loggedAt, ...(thisWeek ? { tw: ws } : {}), source: 'manual', durationMin: Math.round(e.durationMin * 60) / 60 });
+      });
+      cardioLog.sort((x, y) => (x.date === y.date ? (x.loggedAt < y.loggedAt ? 1 : -1) : (x.date < y.date ? 1 : -1)));
+      return { ...state, cardioLog, seededIds: [...done, ...todo.map((e) => e.id)] };
+    };
+
 
     // ============================================================
     // SESSION BUILDING
@@ -6908,7 +6936,11 @@ Context: I'll have already had ~60g whey from 2 daytime Pure Protein shakes. Bia
           .catch((e) => ({ error: String(e.message || e) }))
           .finally(() => { stravaBusyRef.current = false; });
       };
-      useEffect(() => { if (syncStatus === 'synced') runStravaSync(false); }, [syncStatus]);
+      useEffect(() => {
+        if (syncStatus !== 'synced') return;
+        setState((prev) => applySeededCardio(prev));
+        runStravaSync(false);
+      }, [syncStatus]);
       useEffect(() => {
         const onVis = () => { if (document.visibilityState === 'visible' && syncStatus === 'synced') runStravaSync(false); };
         document.addEventListener('visibilitychange', onVis);
