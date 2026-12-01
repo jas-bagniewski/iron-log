@@ -5476,7 +5476,7 @@ Context: I'll have already had ~60g whey from 2 daytime Pure Protein shakes. Bia
       <div className="flex p-1 bg-neutral-900/70 border border-neutral-800 rounded-xl mb-6">
         {options.map(([id, label]) => (
           <button key={id} onClick={() => onChange(id)}
-            className={`flex-1 py-2 rounded-lg text-[13px] font-medium transition-colors ${value === id ? 'bg-neutral-100 text-black' : 'text-neutral-400'}`}>
+            className={`flex-1 py-2 rounded-lg ${options.length > 4 ? 'text-[12px]' : 'text-[13px]'} font-medium transition-colors ${value === id ? 'bg-neutral-100 text-black' : 'text-neutral-400'}`}>
             {label}
           </button>
         ))}
@@ -6481,15 +6481,228 @@ Context: I'll have already had ~60g whey from 2 daytime Pure Protein shakes. Bia
       );
     };
 
+    // ============================================================
+    // OVERVIEW (Progress, first tab) — the whole training picture, not just
+    // what is next: weekly time, cardio calories, consistency against the
+    // plan, a rating per discipline, and every recent session in one list.
+    // ============================================================
+    // Calories for one cardio entry: Strava's number when it has one (from
+    // the heart rate monitor / machine), otherwise an estimate so the weekly
+    // total never silently drops a session. Running ~0.72 kcal per lb per
+    // mile; reformer Pilates ~3.5 METs.
+    const cardioKcal = (c, weightLb) => {
+      if (c.hr && c.hr.calories) return { kcal: c.hr.calories, measured: true };
+      const w = weightLb || 200;
+      if (c.type === 'run') return { kcal: Math.round(0.72 * w * (c.distanceMi || 0)), measured: false };
+      return { kcal: Math.round(3.5 * (w / 2.2046) * ((c.durationMin || 0) / 60)), measured: false };
+    };
+    const liftEntries = (state) => (state.history || []).filter((h) => h.completedAt).map((h) => {
+      const tpl = DAY_TEMPLATES[h.dayId];
+      return { id: `l-${h.completedAt}`, kind: 'lift', date: dateKey(new Date(h.completedAt)), h,
+        minutes: tpl ? estimateMinutes(tpl, h.week || 1) : 55 };
+    });
+    // Weekly plan: 4 lifts, 3 runs, 2 Pilates. Consistency = share of that hit
+    // (each discipline capped at its target, so extra runs can't hide missed lifts).
+    const WEEK_TARGET = { lift: 4, run: 3, pilates: 2 };
+    const consistencyOf = (w) => {
+      const hit = Math.min(w.lift, 4) + Math.min(w.run, 3) + Math.min(w.pilates, 2);
+      return Math.round((hit / 9) * 100);
+    };
+    const ratingFor = (pct) => pct >= 90 ? { label: 'Excellent', text: 'text-green-400' }
+      : pct >= 75 ? { label: 'Strong', text: 'text-sky-300' }
+      : pct >= 55 ? { label: 'Fair', text: 'text-amber-300' }
+      : { label: 'Building', text: 'text-neutral-400' };
+    const StackedBars8 = ({ weeks, keys, labels }) => {
+      const totals = weeks.map((w) => keys.reduce((a, k) => a + (w[k] || 0), 0));
+      const max = Math.max(1, ...totals);
+      return (
+        <div>
+          <div className="flex items-end gap-1.5 h-28">
+            {weeks.map((w, i) => (
+              <div key={i} className="flex-1 flex flex-col items-center justify-end h-full">
+                <div className="text-[10px] font-mono text-neutral-500 mb-1">{totals[i] ? (totals[i] >= 1000 ? `${(totals[i] / 1000).toFixed(1)}k` : Math.round(totals[i])) : ''}</div>
+                <div className={`w-full flex flex-col-reverse rounded-md overflow-hidden ${i === weeks.length - 1 ? '' : 'opacity-60'}`} style={{ height: `${(totals[i] / max) * 100}%` }}>
+                  {keys.map((k) => <div key={k} className={DISC[k === 'lift' ? 'strength' : k].bar} style={{ height: totals[i] ? `${((w[k] || 0) / totals[i]) * 100}%` : 0 }} />)}
+                </div>
+              </div>
+            ))}
+          </div>
+          <div className="flex gap-1.5 mt-2">
+            {labels.map((l, i) => <div key={i} className="flex-1 text-center text-[10px] text-neutral-600">{l}</div>)}
+          </div>
+          <div className="flex gap-4 mt-3">
+            {keys.map((k) => { const D = DISC[k === 'lift' ? 'strength' : k]; return (
+              <div key={k} className="flex items-center gap-1.5 text-[11px] text-neutral-500"><div className={`w-2 h-2 rounded-sm ${D.bar}`} />{D.label}</div>
+            ); })}
+          </div>
+        </div>
+      );
+    };
+    const OverviewProgress = ({ state, onEdit, onOpenSession }) => {
+      const weightLb = (state.bodyStats || {}).weight;
+      const cardio = (state.cardioLog || []).filter((c) => c.durationMin > 0);
+      const lifts = liftEntries(state);
+      const all = [...cardio.map((c) => ({ ...c, kind: c.type })), ...lifts];
+      // 8 calendar weeks (Mon–Sun), oldest first; the last one is this week.
+      const weeks = last8Weeks(all, (xs) => {
+        const w = { lift: 0, run: 0, pilates: 0, minLift: 0, minRun: 0, minPil: 0, kRun: 0, kPil: 0, measured: 0, cardioN: 0, mi: 0 };
+        xs.forEach((x) => {
+          if (x.kind === 'lift') { w.lift++; w.minLift += x.minutes; return; }
+          const k = cardioKcal(x, weightLb);
+          w.cardioN++; if (k.measured) w.measured++;
+          if (x.kind === 'run') { w.run++; w.minRun += x.durationMin; w.kRun += k.kcal; w.mi += x.distanceMi || 0; }
+          else { w.pilates++; w.minPil += x.durationMin; w.kPil += k.kcal; }
+        });
+        return w;
+      });
+      const labels = weeks.map((w) => w.label);
+      const W = weeks.map((w) => w.value);
+      const cur = W[7], prev = W[6];
+      const done4 = W.slice(3, 7); // last 4 complete weeks
+      const avg = (f) => done4.reduce((a, w) => a + f(w), 0) / 4;
+      const cardioK = (w) => w.kRun + w.kPil;
+      const hours = (w) => (w.minLift + w.minRun + w.minPil) / 60;
+      const consistency4 = Math.round(avg(consistencyOf));
+      const consistencyPrev4 = Math.round(W.slice(0, 3).reduce((a, w) => a + consistencyOf(w), 0) / 3);
+      const cRating = ratingFor(consistency4);
+      const anyMeasured = W.some((w) => w.measured > 0);
+      const strength = overallStrengthPercentile(state);
+      const runsAll = cardio.filter((c) => c.type === 'run' && c.distanceMi > 0);
+      const pred = predictHalf(runsAll);
+      // Aerobic fitness from heart rate: heartbeats per mile on easy runs
+      // (avg HR × min/mile). Lower = fitter. Needs HR on 2+ runs per window.
+      const hbpm = (rs) => { const xs = rs.filter((r) => r.hr && r.hr.avg && r.kind !== 'quality' && r.distanceMi >= 2);
+        return xs.length >= 2 ? Math.round(xs.reduce((a, r) => a + r.hr.avg * (r.durationMin / r.distanceMi), 0) / xs.length) : null; };
+      const cut28 = dateKey(new Date(Date.now() - 28 * 86_400_000)), cut56 = dateKey(new Date(Date.now() - 56 * 86_400_000));
+      const hbNow = hbpm(runsAll.filter((r) => r.date >= cut28));
+      const hbBefore = hbpm(runsAll.filter((r) => r.date >= cut56 && r.date < cut28));
+      const pil4 = done4.reduce((a, w) => a + w.pilates, 0);
+      const recent = [...all].sort((a, b) => (a.date === b.date ? ((b.loggedAt || b.id) > (a.loggedAt || a.id) ? 1 : -1) : (a.date < b.date ? 1 : -1))).slice(0, 12);
+      const fmtK = (n) => n >= 1000 ? `${(n / 1000).toFixed(1)}k` : `${Math.round(n)}`;
+      // This week is partial, so show last week's total rather than an arrow
+      // that reads as "down" every Monday.
+      const delta = (a, b, unit = '') => b ? <span className="text-neutral-500">last week {fmtK(b)}{unit}{a > b ? <span className="text-green-400"> · already ahead</span> : ''}</span> : null;
+      if (all.length === 0) {
+        return <Card className="p-6 text-[14px] text-neutral-500">Once you log lifts, runs or Pilates (or connect Strava in Settings), your weekly totals, calories and progress ratings show up here.</Card>;
+      }
+      return (
+        <>
+          <Card className="p-5 mb-3">
+            <div className="flex items-center justify-between mb-3">
+              <div className="text-[12px] text-neutral-500">This week · Mon–Sun</div>
+              <div className="text-[12px] text-neutral-500">{cur.lift}/4 lifts · {cur.run}/3 runs · {cur.pilates}/2 Pilates</div>
+            </div>
+            <div className="grid grid-cols-2 gap-4">
+              <div>
+                <div className="text-[11px] text-neutral-500 mb-1">Cardio calories</div>
+                <div className="font-mono text-3xl font-bold text-neutral-50 leading-none">{fmtK(cardioK(cur))}</div>
+                <div className="text-[11px] mt-1.5">{delta(cardioK(cur), cardioK(prev), ' cal')}</div>
+              </div>
+              <div>
+                <div className="text-[11px] text-neutral-500 mb-1">Time trained</div>
+                <div className="font-mono text-3xl font-bold text-neutral-50 leading-none">{hours(cur).toFixed(1)}<span className="text-lg text-neutral-500"> h</span></div>
+                <div className="text-[11px] text-neutral-500 mt-1.5">4-wk avg {avg(hours).toFixed(1)} h</div>
+              </div>
+            </div>
+            <div className="text-[11px] text-neutral-600 mt-4 leading-snug">
+              Running {fmtK(cur.kRun)} + Pilates {fmtK(cur.kPil)} cal. {cur.cardioN ? `${cur.measured} of ${cur.cardioN} session${cur.cardioN > 1 ? 's' : ''} measured by heart rate, the rest estimated.` : ''}
+            </div>
+          </Card>
+
+          <SectionLabel>Ratings</SectionLabel>
+          <div className="grid grid-cols-2 gap-2 mb-3">
+            <Card className="p-4">
+              <div className="text-[11px] text-neutral-500 mb-1">Consistency · 4 wk</div>
+              <div className="font-mono text-2xl font-bold text-neutral-50 leading-none">{consistency4}%</div>
+              <div className={`text-[12px] font-semibold mt-1 ${cRating.text}`}>{cRating.label}</div>
+              <div className="text-[11px] text-neutral-600 mt-1">of the 9 planned sessions a week</div>
+            </Card>
+            <Card className="p-4">
+              <div className="text-[11px] text-neutral-500 mb-1">Strength</div>
+              <div className={`font-mono text-2xl font-bold leading-none ${strength != null ? bandOf(strength).text : 'text-neutral-50'}`}>{strength != null ? `${strength}${ordSuffix(strength)}` : '—'}</div>
+              <div className={`text-[12px] font-semibold mt-1 ${strength != null ? bandOf(strength).text : 'text-neutral-500'}`}>{strength != null ? bandOf(strength).label : 'no lifts yet'}</div>
+              <div className="text-[11px] text-neutral-600 mt-1">percentile for your age & weight</div>
+            </Card>
+            <Card className="p-4">
+              <div className="text-[11px] text-neutral-500 mb-1">Half marathon</div>
+              <div className="font-mono text-2xl font-bold text-neutral-50 leading-none">{pred ? fmtHMS(pred.t) : '—'}</div>
+              <div className={`text-[12px] font-semibold mt-1 ${pred ? (pred.t <= GOAL_HALF_MIN ? 'text-green-400' : 'text-sky-300') : 'text-neutral-500'}`}>
+                {pred ? (pred.t <= GOAL_HALF_MIN ? 'On goal' : `${fmtHMS(pred.t - GOAL_HALF_MIN)} to goal`) : 'needs a 3+ mi run'}
+              </div>
+              <div className="text-[11px] text-neutral-600 mt-1">goal 1:44:53 (8:00/mi)</div>
+            </Card>
+            <Card className="p-4">
+              <div className="text-[11px] text-neutral-500 mb-1">Aerobic fitness</div>
+              <div className="font-mono text-2xl font-bold text-neutral-50 leading-none">{hbNow ? fmtK(hbNow) : '—'}</div>
+              <div className={`text-[12px] font-semibold mt-1 ${hbNow && hbBefore ? (hbNow < hbBefore ? 'text-green-400' : 'text-neutral-400') : 'text-neutral-500'}`}>
+                {hbNow && hbBefore ? (hbNow < hbBefore ? `Improving · ${Math.round((1 - hbNow / hbBefore) * 100)}% fewer` : 'Holding steady') : hbNow ? 'Baseline set' : 'needs heart rate'}
+              </div>
+              <div className="text-[11px] text-neutral-600 mt-1">heartbeats per easy mile, lower is fitter</div>
+            </Card>
+          </div>
+          {consistency4 > 0 && consistencyPrev4 > 0 && Math.abs(consistency4 - consistencyPrev4) >= 10 && (
+            <Insight d="strength">
+              Consistency is <b className="text-neutral-50">{consistency4 > consistencyPrev4 ? 'up' : 'down'} from {consistencyPrev4}% to {consistency4}%</b> versus the 4 weeks before.
+              {consistency4 > consistencyPrev4 ? ' That is what moves every other number here.' : ' Shorter sessions beat skipped ones: a lift alone still counts.'}
+            </Insight>
+          )}
+          {pil4 < 6 && done4.some((w) => w.lift + w.run > 0) && (
+            <Insight d="pilates">Pilates averaged <b className="text-neutral-50">{(pil4 / 4).toFixed(1)} a week</b> over the last 4 weeks against a target of 2. It's the session that protects your back and knees under the running and lifting load.</Insight>
+          )}
+
+          <SectionLabel right={<span className="text-[12px] text-neutral-500">{anyMeasured ? 'measured + estimated' : 'estimated'}</span>}>Cardio calories per week</SectionLabel>
+          <Card className="p-4 mb-3"><StackedBars8 weeks={W.map((w) => ({ run: w.kRun, pilates: w.kPil }))} keys={['run', 'pilates']} labels={labels} /></Card>
+
+          <SectionLabel>Hours trained per week</SectionLabel>
+          <Card className="p-4 mb-3"><StackedBars8 weeks={W.map((w) => ({ lift: w.minLift / 60, run: w.minRun / 60, pilates: w.minPil / 60 }))} keys={['lift', 'run', 'pilates']} labels={labels} /></Card>
+
+          <SectionLabel right={<span className="text-[12px] text-neutral-500">target 9 / week</span>}>Sessions per week</SectionLabel>
+          <Card className="p-4 mb-3"><StackedBars8 weeks={W.map((w) => ({ lift: w.lift, run: w.run, pilates: w.pilates }))} keys={['lift', 'run', 'pilates']} labels={labels} /></Card>
+
+          <SectionLabel>Recent sessions</SectionLabel>
+          <Card className="divide-y divide-neutral-800/70">
+            {recent.map((x) => {
+              const D = DISC[x.kind === 'lift' ? 'strength' : x.kind];
+              const day = parseDateKey(x.date).toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric' });
+              let title, right, sub;
+              if (x.kind === 'lift') {
+                title = (DAY_TEMPLATES[x.h.dayId] || {}).name || x.h.name;
+                const am = (x.h.mainSets || []).find((s) => s.isAmrap && s.actualReps);
+                right = am ? `${am.weight} × ${am.actualReps}` : 'Done';
+                sub = `${day}${x.h.hr && x.h.hr.avg ? ` · ♥ ${x.h.hr.avg}` : ''}${x.h.hr && x.h.hr.calories ? ` · ${x.h.hr.calories} cal` : ''}`;
+              } else {
+                const k = cardioKcal(x, weightLb);
+                title = x.kind === 'run' ? cardioEntryTitle(x) : (x.className || x.focus || 'Pilates');
+                right = x.kind === 'run' ? `${x.distanceMi} mi` : `${Math.round(x.durationMin)} min`;
+                sub = `${day} · ${k.measured ? '' : '~'}${k.kcal} cal${x.hr && x.hr.avg ? ` · ♥ ${x.hr.avg}` : ''}${x.source === 'strava' ? ' · Strava' : ''}`;
+              }
+              return (
+                <button key={x.id} onClick={() => x.kind === 'lift' ? onOpenSession(x.h) : onEdit(x)} className="w-full text-left flex items-center gap-3 px-4 py-3">
+                  <div className={`w-1.5 h-8 rounded-full ${D.solid} shrink-0`} />
+                  <div className="flex-1 min-w-0">
+                    <div className="text-[14px] text-neutral-200 truncate">{title}</div>
+                    <div className="text-[12px] text-neutral-500 truncate">{sub}</div>
+                  </div>
+                  <div className={`font-mono text-[13px] ${D.text} shrink-0`}>{right}</div>
+                </button>
+              );
+            })}
+          </Card>
+          <div className="text-[11px] text-neutral-600 mt-3 leading-snug">Weeks here are calendar weeks (Mon–Sun) so they line up week to week; your plan's training week can span different days. Calories marked ~ are estimates from distance or time and your body weight.</div>
+        </>
+      );
+    };
+
     const ProgressView = ({ state, initialTab, onOpenSettings, onOpenBodyScan, onOpenDiet, onEditCardio, onUpdateState }) => {
-      const [tab, setTab] = useState(initialTab || 'strength');
+      const [tab, setTab] = useState(initialTab || 'overview');
       const [selected, setSelected] = useState(null);
       useEffect(() => { if (initialTab) setTab(initialTab); }, [initialTab]);
       if (selected) return <SessionDetailView session={selected} onBack={() => setSelected(null)} state={state} onUpdateState={onUpdateState} />;
       return (
         <div className="px-5 pb-32 pt-8 max-w-2xl mx-auto">
           <ScreenHeader eyebrow={`Cycle ${state.cycle} · Week ${state.week}`} title="Progress" />
-          <Segmented value={tab} onChange={setTab} options={[['strength', 'Strength'], ['run', 'Running'], ['pilates', 'Pilates'], ['body', 'Body']]} />
+          <Segmented value={tab} onChange={setTab} options={[['overview', 'Overview'], ['strength', 'Strength'], ['run', 'Running'], ['pilates', 'Pilates'], ['body', 'Body']]} />
+          {tab === 'overview' && <OverviewProgress state={state} onEdit={onEditCardio} onOpenSession={setSelected} />}
           {tab === 'strength' && <StrengthProgress state={state} onOpenSession={setSelected} />}
           {tab === 'run' && <RunningProgress state={state} onEdit={onEditCardio} />}
           {tab === 'pilates' && <PilatesProgress state={state} onEdit={onEditCardio} />}
@@ -6673,9 +6886,12 @@ Context: I'll have already had ~60g whey from 2 daytime Pure Protein shakes. Bia
         stravaBusyRef.current = true;
         stravaTriedRef.current = Date.now();
         const st = cur.strava || {};
-        // First sync starts at this training week, so this week's sessions land in the plan.
-        const after = st.after || Math.floor(new Date(weekStartIso(cur)).getTime() / 1000) - 3600;
-        return fetch(`/api/strava?action=sync&after=${after}`, { headers: { 'x-sync-secret': secret } })
+        // One-time backfill of the last 90 days so history and the Overview
+        // have something to compare against; after that, only what is new.
+        // importedIds stops anything coming in twice.
+        const backfill = !st.backfilled90;
+        const after = backfill ? Math.floor(Date.now() / 1000) - 90 * 86_400 : (st.after || Math.floor(new Date(weekStartIso(cur)).getTime() / 1000) - 3600);
+        return fetch(`/api/strava?action=sync&after=${after}${backfill ? '&pages=4' : ''}`, { headers: { 'x-sync-secret': secret } })
           .then(async (r) => {
             const j = await r.json().catch(() => ({}));
             if (r.status === 409) {
@@ -6684,8 +6900,9 @@ Context: I'll have already had ~60g whey from 2 daytime Pure Protein shakes. Bia
             }
             if (!r.ok) return { error: j.error || `HTTP ${r.status}` };
             const acts = j.activities || [];
+            const mark = (r) => backfill ? { ...r, state: { ...r.state, strava: { ...r.state.strava, backfilled90: true } } } : r;
             const preview = importStrava(stateRef.current, acts);
-            setState((prev) => importStrava(prev, acts).state);
+            setState((prev) => mark(importStrava(prev, acts)).state);
             return preview;
           })
           .catch((e) => ({ error: String(e.message || e) }))
