@@ -776,10 +776,27 @@
         weekStartedAt: new Date().toISOString(),
       };
     };
+    // Runs and Pilates done earlier on the day a week is skipped move into the
+    // new week: the owner skipped the old week, and a session from that same
+    // morning belongs with the week they are now training (2026-12-01: a run
+    // at 7:58, deload skipped that evening, run vanished from the new week).
+    const carryTodayIntoWeek = (cardioLog, oldWs, newWs, day) => (cardioLog || []).map((c) =>
+      c.date === day && inCurrentWeek(c, oldWs) ? { ...c, tw: newWs } : c);
+    // Repair for a skip made before carryTodayIntoWeek existed: if the
+    // current week began with a skip, sessions dated that same day that sit
+    // in an older week move into it. Once per skip (state.skipCarryDone).
+    const repairSkipCarry = (state) => {
+      const ws = state.weekStartedAt, sk = (state.skippedWeeks || [])[0];
+      if (!ws || !sk || sk.at !== ws || state.skipCarryDone === ws) return state;
+      const day = dateKey(new Date(ws));
+      const cardioLog = (state.cardioLog || []).map((c) => c.date === day && c.tw && c.tw !== ws && c.tw < ws ? { ...c, tw: ws } : c);
+      return { ...state, cardioLog, skipCarryDone: ws };
+    };
     const skipToNextWeek = (state) => {
       const r = rollTrainingWeek(state, state.history || []);
       return {
         ...state,
+        cardioLog: carryTodayIntoWeek(state.cardioLog, weekStartIso(state), r.weekStartedAt, todayKey()),
         cycle: r.cycle, week: r.week, trainingMaxes: r.trainingMaxes,
         completedThisWeek: r.completedThisWeek, weekStartedAt: r.weekStartedAt,
         activeSession: null,
@@ -7278,7 +7295,7 @@ Context: I'll have already had ~60g whey from 2 daytime Pure Protein shakes. Bia
       };
       useEffect(() => {
         if (syncStatus !== 'synced') return;
-        setState((prev) => applySeededHr(applySeededCardio(prev)));
+        setState((prev) => repairSkipCarry(applySeededHr(applySeededCardio(prev))));
         runStravaSync(false).then(() => runOuraHrFill());
       }, [syncStatus]);
       useEffect(() => {
