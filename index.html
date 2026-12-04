@@ -449,6 +449,53 @@
       });
       return { ...state, cardioLog, history, ouraHrDone: Array.from(done).slice(-300) };
     };
+    // Backup for outdoor runs started without Strava: a run the Oura detected
+    // or recorded, with no run of ours overlapping it, is logged from Oura with
+    // distance marked as estimated (the ring guesses it). Waits until the run
+    // ended 2 h ago and Strava has synced since, so a Strava copy wins when
+    // there is one; a Strava run arriving later replaces it (importStrava).
+    // Estimated runs never feed pace, the half prediction or VO2max.
+    const OURA_RUN = /run|jog/i;
+    const importOuraRuns = (state) => {
+      const ws = (state.oura && state.oura.workouts) || null;
+      if (!ws) return state;
+      const seen = new Set(state.ouraWorkoutIds || []);
+      const stravaOn = !!(state.strava && state.strava.connected);
+      const stravaAt = (state.strava && state.strava.lastSyncAt) || 0;
+      let cardioLog = [...(state.cardioLog || [])];
+      const wsIso = weekStartIso(state);
+      let changed = false;
+      ws.forEach((w) => {
+        if (seen.has(w.id) || !OURA_RUN.test(w.activity || '')) return;
+        const t0 = Date.parse(w.start), t1 = Date.parse(w.end);
+        if (!(t1 > t0)) { seen.add(w.id); changed = true; return; }
+        if (Date.now() - t1 < 2 * 3600_000) return;          // give Strava time
+        if (stravaOn && stravaAt < t1) return;                 // Strava has not synced since
+        const span = [t0, t1];
+        const covered = cardioLog.some((c) => c.type === 'run' && (
+          (entrySpan(c) && overlapShare(span, entrySpan(c)) >= 0.3) ||
+          (!entrySpan(c) && c.date === dateKey(new Date(t0)))));
+        seen.add(w.id); changed = true;
+        if (covered) return;
+        const minutes = (t1 - t0) / 60_000;
+        const mi = w.distanceM ? Math.round((w.distanceM / 1609.344) * 100) / 100 : null;
+        const thisWeek = new Date(t0).toISOString() >= wsIso;
+        const taken = new Set(cardioLog.filter((c) => inCurrentWeek(c, wsIso) && c.slot).map((c) => c.slot));
+        const slot = thisWeek ? pickRunSlot({ distanceMi: mi || 0, movingMin: minutes, name: w.label || '' }, state, taken) : null;
+        const sl = slot ? CARDIO_SLOTS[slot] : null;
+        cardioLog.push({
+          id: `o-${w.id}`, ouraWorkoutId: w.id, type: 'run', slot, kind: (sl && sl.kind) || 'easy',
+          date: dateKey(new Date(t0)), distanceMi: mi, distanceEstimated: true,
+          durationMin: Math.round(minutes * 60) / 60, startedAt: new Date(t0).toISOString(), elapsedMin: minutes,
+          where: 'road', rpe: null, className: null, notes: 'Logged from Oura (Strava was not started). Distance is the ring\'s estimate.',
+          loggedAt: new Date(t0).toISOString(), ...(thisWeek ? { tw: wsIso } : {}), source: 'oura',
+          hr: w.calories ? { avg: null, max: null, calories: w.calories } : null,
+        });
+      });
+      if (!changed) return state;
+      cardioLog.sort((x, y) => (x.date === y.date ? (x.loggedAt < y.loggedAt ? 1 : -1) : (x.date < y.date ? 1 : -1)));
+      return { ...state, cardioLog, ouraWorkoutIds: Array.from(seen).slice(-300) };
+    };
     const importStrava = (state, activities) => {
       const s = state.strava || {};
       const seen = new Set(s.importedIds || []);
@@ -463,7 +510,9 @@
       for (const a of sorted) {
         if (seen.has(a.id) || !a.avgHr || stravaKind(a) === 'strength') continue;
         const span = actSpan(a);
-        const overlapsEntry = cardioLog.some((c) => c.stravaId !== a.id && hrReplaceable(c) && entrySpan(c) && overlapShare(span, entrySpan(c)) >= 0.5);
+        // An Oura-logged run is not a target here: a real run overlapping it
+        // replaces it below instead of lending it heart rate.
+        const overlapsEntry = cardioLog.some((c) => c.stravaId !== a.id && c.source !== 'oura' && hrReplaceable(c) && entrySpan(c) && overlapShare(span, entrySpan(c)) >= 0.5);
         const overlapsAct = sorted.some((b) => b.id !== a.id && !b.avgHr && ['run', 'pilates'].includes(stravaKind(b)) && overlapShare(span, actSpan(b)) >= 0.5);
         if (overlapsEntry || overlapsAct || !stravaKind(a)) {
           pendingHr.push({ id: a.id, start: a.start, minutes: a.elapsedMin || a.movingMin, hr: stravaHr(a) });
@@ -478,7 +527,17 @@
         if (kind === 'strength') { pending.push({ date, start: a.start, hr: stravaHr(a), name: a.name }); seen.add(a.id); continue; }
         const isRun = kind === 'run';
         const hr = stravaHr(a);
-        const existing = cardioLog.find((c) => !c.stravaId && c.type === kind && c.date === date
+        const fromOura = cardioLog.find((c) => c.source === 'oura' && c.type === kind && entrySpan(c) && overlapShare(actSpan(a), entrySpan(c)) >= 0.3);
+        if (fromOura) {
+          const durationMin = isRun ? (a.movingMin || a.elapsedMin) : (a.elapsedMin || a.movingMin);
+          cardioLog = cardioLog.map((c) => c === fromOura ? { ...c, id: `s-${a.id}`, stravaId: a.id, source: 'strava', distanceEstimated: false,
+            distanceMi: isRun ? a.distanceMi : null, durationMin: Math.round(durationMin * 60) / 60, startedAt: a.start, elapsedMin: a.elapsedMin || null,
+            where: isRun ? (a.indoor ? 'tread' : 'road') : null, notes: '', hr: hr || c.hr || null } : c);
+          merged.push(`${a.distanceMi} mi run (replaced Oura's estimate)`);
+          seen.add(a.id);
+          continue;
+        }
+        const existing = cardioLog.find((c) => !c.stravaId && c.source !== 'oura' && c.type === kind && c.date === date
           && (!isRun || Math.abs((c.distanceMi || 0) - a.distanceMi) <= 0.35));
         if (existing) {
           cardioLog = cardioLog.map((c) => c === existing ? { ...c, stravaId: a.id, startedAt: a.start, elapsedMin: a.elapsedMin || null, hr: hr || c.hr || null } : c);
@@ -549,6 +608,8 @@
       };
     };
     const fmtHr = (hr) => hr && hr.avg ? ` · ♥ ${hr.avg}` : '';
+    // Oura-logged runs carry the ring's distance guess (or none).
+    const runDist = (e) => e.distanceMi ? `${e.distanceEstimated ? '~' : ''}${e.distanceMi} mi` : 'distance n/a';
     // Sessions added on the owner's behalf from screenshots of another app
     // (before Strava sync existed for them). Applied once each after the
     // cloud pull; `state.seededIds` remembers them so deleting one in the app
@@ -5088,7 +5149,7 @@ Context: I'll have already had ~60g whey from 2 daytime Pure Protein shakes. Bia
           const r = await fetch('/api/oura/sync', { headers: { 'x-sync-secret': secret } });
           const j = await r.json();
           if (!r.ok) { setOuraMsg(j.error || `HTTP ${r.status}`); return; }
-          onUpdateState({ ...state, oura: j });
+          onUpdateState(importOuraRuns({ ...state, oura: j }));
           setOuraMsg(`Synced · TDEE ${j.total_burn_7d_avg} cal · readiness ${j.readiness_score_today ?? '—'}`);
         } catch (e) {
           setOuraMsg(String(e.message || e));
@@ -5713,7 +5774,7 @@ Context: I'll have already had ~60g whey from 2 daytime Pure Protein shakes. Bia
       }
       const e = it.entry;
       return e.type === 'run'
-        ? `${e.distanceMi} mi · ${fmtHMS(e.durationMin)} · ${fmtPace(e.durationMin / e.distanceMi)}/mi${fmtHr(e.hr)}`
+        ? `${runDist(e)} · ${fmtHMS(e.durationMin)}${e.distanceMi && !e.distanceEstimated ? ` · ${fmtPace(e.durationMin / e.distanceMi)}/mi` : ''}${fmtHr(e.hr)}`
         : `${Math.round(e.durationMin)} min${e.className ? ` · ${e.className}` : ''}${fmtHr(e.hr)}`;
     };
 
@@ -5832,7 +5893,7 @@ Context: I'll have already had ~60g whey from 2 daytime Pure Protein shakes. Bia
           result: (() => { const am = (h.mainSets || []).find((x) => x.isAmrap && x.actualReps); return am ? `Top set ${am.weight} × ${am.actualReps}` : 'Done'; })() }));
       const cardio = (state.cardioLog || []).filter((c) => c.date === today)
         .map((c) => ({ key: c.id, d: c.type === 'run' ? 'run' : 'pilates', entry: c, title: c.type === 'run' ? cardioEntryTitle(c) : (c.className || c.focus || 'Pilates'),
-          result: (c.type === 'run' ? `${c.distanceMi} mi · ${fmtPace(c.durationMin / c.distanceMi)}/mi` : `${Math.round(c.durationMin)} min`) + fmtHr(c.hr) }));
+          result: (c.type === 'run' ? (c.distanceMi && !c.distanceEstimated ? `${c.distanceMi} mi · ${fmtPace(c.durationMin / c.distanceMi)}/mi` : `${runDist(c)} · ${fmtHMS(c.durationMin)}`) : `${Math.round(c.durationMin)} min`) + fmtHr(c.hr) }));
       return [...lifts, ...cardio];
     };
     const weekAgeDays = (state) => Math.floor((Date.now() - new Date(weekStartIso(state)).getTime()) / 86_400_000);
@@ -5887,7 +5948,7 @@ Context: I'll have already had ~60g whey from 2 daytime Pure Protein shakes. Bia
       if (fromOura) return fromOura;
       const age = (state.bodyStats || {}).age || 45;
       const asOf = dateKey(new Date(asOfMs)), from = dateKey(new Date(asOfMs - 56 * 86_400_000));
-      const runs = (state.cardioLog || []).filter((c) => c.type === 'run' && c.distanceMi > 0 && c.durationMin > 0 && c.date <= asOf && c.date > from);
+      const runs = (state.cardioLog || []).filter((c) => c.type === 'run' && c.distanceMi > 0 && c.durationMin > 0 && !c.distanceEstimated && c.date <= asOf && c.date > from);
       if (!runs.length) return null;
       const seenMax = runs.reduce((m, r) => Math.max(m, (r.hr && r.hr.max) || 0), 0);
       const hrMax = Math.max(208 - 0.7 * age, seenMax);
@@ -6498,7 +6559,7 @@ Context: I'll have already had ~60g whey from 2 daytime Pure Protein shakes. Bia
       const cut = new Date(); cut.setDate(cut.getDate() - 56);
       const ck = dateKey(cut);
       let best = null;
-      runs.filter((r) => r.date >= ck && r.distanceMi >= 3).forEach((r) => {
+      runs.filter((r) => r.date >= ck && r.distanceMi >= 3 && !r.distanceEstimated).forEach((r) => {
         const t = r.durationMin * Math.pow(HALF_MI / r.distanceMi, 1.06);
         if (!best || t < best.t) best = { t, from: r };
       });
@@ -6701,7 +6762,7 @@ Context: I'll have already had ~60g whey from 2 daytime Pure Protein shakes. Bia
       const pred = predictHalf(runs);
       const gap = pred ? pred.t - GOAL_HALF_MIN : null;
       const longs = runs.filter((r) => r.kind === 'long' || r.slot === 'long-sat' || r.distanceMi >= 8).slice(0, 8).reverse();
-      const easy = runs.filter((r) => r.kind !== 'quality');
+      const easy = runs.filter((r) => r.kind !== 'quality' && !r.distanceEstimated);
       const paceByWeek = last8Weeks(easy, (xs) => {
         const d = xs.reduce((a, c) => a + c.distanceMi, 0);
         return d ? xs.reduce((a, c) => a + c.durationMin, 0) / d : 0;
@@ -7035,8 +7096,8 @@ Context: I'll have already had ~60g whey from 2 daytime Pure Protein shakes. Bia
               } else {
                 const k = cardioKcal(x, weightLb);
                 title = x.kind === 'run' ? cardioEntryTitle(x) : (x.className || x.focus || 'Pilates');
-                right = x.kind === 'run' ? `${x.distanceMi} mi` : `${Math.round(x.durationMin)} min`;
-                sub = `${day} · ${k.measured ? '' : '~'}${k.kcal} cal${x.hr && x.hr.avg ? ` · ♥ ${x.hr.avg}` : ''}${x.source === 'strava' ? ' · Strava' : ''}`;
+                right = x.kind === 'run' ? runDist(x) : `${Math.round(x.durationMin)} min`;
+                sub = `${day} · ${k.measured ? '' : '~'}${k.kcal} cal${x.hr && x.hr.avg ? ` · ♥ ${x.hr.avg}` : ''}${x.source === 'strava' ? ' · Strava' : x.source === 'oura' ? ' · Oura, distance estimated' : ''}`;
               }
               return (
                 <button key={x.id} onClick={() => x.kind === 'lift' ? onOpenSession(x.h) : onEdit(x)} className="w-full text-left flex items-center gap-3 px-4 py-3">
@@ -7212,7 +7273,7 @@ Context: I'll have already had ~60g whey from 2 daytime Pure Protein shakes. Bia
           .then(r => r.ok ? r.json() : null)
           .then(j => {
             if (j && j.last_sync_at) {
-              setState(prev => prev ? { ...prev, oura: j } : prev);
+              setState(prev => prev ? importOuraRuns({ ...prev, oura: j }) : prev);
             }
           })
           .catch(() => {})
@@ -7330,7 +7391,7 @@ Context: I'll have already had ~60g whey from 2 daytime Pure Protein shakes. Bia
             .then(r => r.ok ? r.json() : null)
             .then(j => {
               if (!j || !j.last_sync_at) return;
-              setState(prev => prev ? { ...prev, oura: j } : prev);
+              setState(prev => prev ? importOuraRuns({ ...prev, oura: j }) : prev);
             })
             .catch(() => {});
         }

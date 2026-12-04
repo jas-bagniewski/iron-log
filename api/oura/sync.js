@@ -116,6 +116,23 @@ export default async function handler(req, res) {
     latest('/daily_cardiovascular_age', 'vascular_age'),
   ]);
 
+  // Workouts the ring detected or recorded in the last 14 days. The app logs
+  // a run from here only when Strava has nothing for that time (the owner
+  // forgot to start Strava). A failed read is reported, not read as "none".
+  const start14 = new Date(today); start14.setDate(today.getDate() - 14);
+  let workouts = null, workoutsError = null;
+  try {
+    const rows = await fetchOura('/workout', pat, { start_date: isoDate(start14), end_date: isoDate(new Date(today.getTime() + 86_400_000)) });
+    workouts = rows.filter((w) => w && w.start_datetime && w.end_datetime).map((w) => ({
+      id: w.id, activity: w.activity || '', label: w.label || null, source: w.source || null,
+      start: w.start_datetime, end: w.end_datetime,
+      distanceM: typeof w.distance === 'number' ? w.distance : null,
+      calories: typeof w.calories === 'number' ? Math.round(w.calories) : null,
+    }));
+  } catch (e) {
+    workoutsError = String(e.message || e).slice(0, 160);
+  }
+
   // Index by day for joining.
   const indexByDay = (rows) => {
     const m = new Map();
@@ -195,6 +212,8 @@ export default async function handler(req, res) {
     sleep_score_yesterday: lastNightSleep ? lastNightSleep.score : null,
     readiness_score_today: todayReadiness ? todayReadiness.score : null,
     vo2_max: vo2Max,
+    workouts,
+    workouts_error: workoutsError,
     cardio_age: cardioAge,
     days,
   });
