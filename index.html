@@ -154,11 +154,13 @@
       'romanian-dl':      { name: 'Romanian Deadlift',      sets: 3, repsLow: 8,  repsHigh: 10, inc: 10, startWeight: 135 },
       'pull-ups':         { name: 'Pull-Ups',               sets: 4, repsLow: 5,  repsHigh: 10, inc: 0,  startWeight: 0, isBodyweight: true },
       'pallof-tonal':     { name: 'Pallof Press (Tonal, per side)', sets: 3, repsLow: 10, repsHigh: 12, inc: 5, startWeight: 30 },
-      // Tread+ sled mode (motor off, push the belt). Concentric-only quad work:
-      // no lowering phase, so it's easy on the knees and leaves little soreness
-      // for the runs. The week's only quad work outside Squat Day. Logged as seconds per
-      // push at a sled resistance level; all pushes at 30 s → next level.
-      'sled-push':        { name: 'Sled Push (Tread+ sled mode)', sets: 3, repsLow: 20, repsHigh: 30, inc: 1, startWeight: 1, isTimed: true, unit: 'level' },
+      // Tread+ sled mode (stop the belt, press Free Mode on the handrail, set
+      // 30-300 lb on screen). Concentric-only quad work: no lowering phase, so
+      // it's easy on the knees and leaves little soreness for the runs. The
+      // week's only quad work outside Squat Day. Logged as seconds per push at
+      // the sled weight; all pushes at 30 s → +10 lb. (Was 'level' until
+      // 2026-12-05; the Tread+ sets pounds, so old level values reset to 90.)
+      'sled-push':        { name: 'Sled Push (Tread+ sled mode)', sets: 3, repsLow: 20, repsHigh: 30, inc: 10, startWeight: 90, minWeight: 30, isTimed: true, unit: 'lb' },
       // Press day
       'barbell-rows':     { name: 'Barbell Rows',           sets: 3, repsLow: 8,  repsHigh: 10, inc: 5,  startWeight: 135 },
       'face-pulls':       { name: 'Face Pulls (Tonal)',     sets: 3, repsLow: 12, repsHigh: 15, inc: 5,  startWeight: 40 },
@@ -679,7 +681,10 @@
 
     const buildAccessory = (id, log) => {
       const def = ACCESSORIES[id];
-      const last = log[id] || { weight: def.startWeight, hitTopOnAllSets: false, bumpMult: 1 };
+      let last = log[id] || { weight: def.startWeight, hitTopOnAllSets: false, bumpMult: 1 };
+      // A stored weight below the movement's floor is from an older unit (sled
+      // levels); start again from the default.
+      if (def.minWeight && last.weight < def.minWeight) last = { weight: def.startWeight, hitTopOnAllSets: false, bumpMult: 1 };
       const bumpMult = last.bumpMult || 1;
       const bumpAmount = last.hitTopOnAllSets ? def.inc * bumpMult : 0;
       const suggested = last.weight + bumpAmount;

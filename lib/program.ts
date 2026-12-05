@@ -52,7 +52,8 @@ export type AccessoryDef = {
   startWeight: number;
   isTimed?: boolean;
   isBodyweight?: boolean;
-  unit?: string; // weight-field unit when not lb, e.g. 'level' for the Tread+ sled
+  unit?: string; // weight-field unit shown on timed movements, e.g. 'lb' for the Tread+ sled
+  minWeight?: number; // stored weights below this are from an older unit and reset to startWeight
   equipment?: string; // optional note: "tonal", "barbell", "dumbbell"
   retired?: boolean; // no longer in any day template; kept for history
 };
@@ -71,8 +72,8 @@ export const ACCESSORIES: Record<string, AccessoryDef> = {
   'romanian-dl':      { name: 'Romanian Deadlift',      sets: 3, repsLow: 8,  repsHigh: 10, inc: 10, startWeight: 135 },
   'pull-ups':         { name: 'Pull-Ups',               sets: 4, repsLow: 5,  repsHigh: 10, inc: 0,  startWeight: 0, isBodyweight: true },
   'pallof-tonal':     { name: 'Pallof Press (Tonal, per side)', sets: 3, repsLow: 10, repsHigh: 12, inc: 5, startWeight: 30 },
-  // Tread+ sled mode: concentric-only quad work, knee-friendly. Seconds per push at a resistance level.
-  'sled-push':        { name: 'Sled Push (Tread+ sled mode)', sets: 3, repsLow: 20, repsHigh: 30, inc: 1, startWeight: 1, isTimed: true, unit: 'level' },
+  // Tread+ sled mode: concentric-only quad work, knee-friendly. Seconds per push at the sled weight (30-300 lb).
+  'sled-push':        { name: 'Sled Push (Tread+ sled mode)', sets: 3, repsLow: 20, repsHigh: 30, inc: 10, startWeight: 90, minWeight: 30, isTimed: true, unit: 'lb' },
   // Press day
   'barbell-rows':     { name: 'Barbell Rows',           sets: 3, repsLow: 8,  repsHigh: 10, inc: 5,  startWeight: 135 },
   'face-pulls':       { name: 'Face Pulls (Tonal)',     sets: 3, repsLow: 12, repsHigh: 15, inc: 5,  startWeight: 40 },
