@@ -644,6 +644,26 @@
       });
       return hit.length ? { ...state, cardioLog, seededIds: [...done, ...hit] } : state;
     };
+    // 2026-12-05 sled push at 160 lb, logged in a session built when the
+    // sled was tracked in "levels". Puts 160 lb on that session's sled entry
+    // and makes it the next start weight (+10 if every push reached 30 s).
+    // Waits until the session is finished; once only (seededIds).
+    const SLED_FIX_ID = 'sled-160-20261205';
+    const applySledFix = (state) => {
+      const done = new Set(state.seededIds || []);
+      if (done.has(SLED_FIX_ID)) return state;
+      const idx = (state.history || []).findIndex((h) => h.completedAt && dateKey(new Date(h.completedAt)) >= '2026-12-05'
+        && (h.accessories || []).some((a) => a.id === 'sled-push' && (a.weight || 0) < 30));
+      if (idx < 0) return state;
+      const h = state.history[idx];
+      const acc = h.accessories.find((a) => a.id === 'sled-push');
+      const reps = (acc.setData || []).map((x) => x.reps).filter((r) => r != null);
+      const hitTop = reps.length >= 3 && reps.every((r) => r >= 30);
+      const history = state.history.map((x, i) => i !== idx ? x : { ...x,
+        accessories: x.accessories.map((a) => a.id === 'sled-push' ? { ...a, weight: 160, unit: 'lb' } : a) });
+      const accessoryLog = { ...(state.accessoryLog || {}), 'sled-push': { weight: 160, hitTopOnAllSets: hitTop, lastReps: reps, bumpMult: 1 } };
+      return { ...state, history, accessoryLog, seededIds: [...done, SLED_FIX_ID] };
+    };
     const applySeededCardio = (state) => {
       const done = new Set(state.seededIds || []);
       const todo = SEEDED_CARDIO.filter((e) => !done.has(e.id) && !(state.cardioLog || []).some((c) => c.id === e.id));
@@ -7361,7 +7381,7 @@ Context: I'll have already had ~60g whey from 2 daytime Pure Protein shakes. Bia
       };
       useEffect(() => {
         if (syncStatus !== 'synced') return;
-        setState((prev) => repairSkipCarry(applySeededHr(applySeededCardio(prev))));
+        setState((prev) => applySledFix(repairSkipCarry(applySeededHr(applySeededCardio(prev)))));
         runStravaSync(false).then(() => runOuraHrFill());
       }, [syncStatus]);
       useEffect(() => {
