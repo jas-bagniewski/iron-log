@@ -4,7 +4,7 @@ A personal strength training tracker app. Single-user, mobile-first, deployed to
 
 ## Owner
 
-Jas — 45, training out of a home gym with a Tonal, barbell, and dumbbells. Currently bench-pressing 225 lb, plateaued. Goal: 275 → 315 lb over 1-3 years using a 5/3/1-style program.
+Jas — 45, training out of a home gym with a Tonal, barbell, and dumbbells. **Goal: overall strength** across all four main lifts (corrected 2026-12-06: bench is NOT a priority over the others; an older note said 225 → 275 → 315 bench and the program had been tilted toward it). 5/3/1-style program, alongside half-marathon running and Pilates.
 
 ## Working agreement
 
@@ -54,7 +54,7 @@ Lift days are budgeted by SETS, not exercise count: ~20 working sets (`SET_BUDGE
 - **Bench Day** (`chest`, 20 sets) — Bench 5/3/1 + FSL 5×5 + incline DB press, Tonal single-arm row, Tonal triceps, Tonal face pulls
 - **Squat Day** (`legs`, 20 sets) — Squat 5/3/1 + FSL 5×5 + barbell hip thrust, goblet squat (3s pause), single-leg DB calf raise, hanging leg raise
 - **Deadlift Day** (`back`, 22 sets) — Hex bar 5/3/1 + FSL 3×5 + RDL, pull-ups ×4, Tonal Pallof press, DB curls, Tread+ sled push finisher (3 × 20–30 s at a sled weight in lb, `unit: 'lb'`, start 90, +10; on the Tread+: stop the belt, Free Mode button on the handrail, set 30–300 lb on screen; the week's only quad work outside Squat Day, concentric-only so knee- and run-friendly)
-- **Press Day** (`fullbody`, 17 sets) — Press 5/3/1 + Bench BBB 5×10 + barbell rows, Tonal lat pulldown, Tonal lateral raise
+- **Press Day** (`fullbody`, 17 sets) — Press 5/3/1 + Press FSL 5×5 + barbell rows, Tonal lat pulldown, Tonal lateral raise (until 2026-12-06 the volume block was Bench BBB 5×10, a second bench exposure for a bench goal the owner does not have; every main lift now gets its own FSL)
 
 FSL ("First Set Last") = sets at the week's first-set % of that lift's TM; skipped on deload.
 

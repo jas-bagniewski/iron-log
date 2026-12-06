@@ -127,10 +127,11 @@ export const DAY_TEMPLATES: Record<string, DayTemplate> = {
     supplementary: { type: 'fsl', lift: 'deadlift', name: 'Hex Bar Deadlift (FSL 3×5)', sets: 3, reps: 5 },
     accessories: ['romanian-dl', 'pull-ups', 'pallof-tonal', 'bicep-curls', 'sled-push'],
   },
-  // Press day keeps the bench BBB block: bench gets a second exposure.
+  // Press day: press FSL like every other day (2026-12-06: the goal is overall
+      // strength, not bench first, so the old Bench BBB 5×10 block went).
   fullbody: {
     id: 'fullbody', name: 'Press Day', mainLift: 'press', mainName: 'Military Press', isVolume: false,
-    supplementary: { type: 'bbb', lift: 'bench', name: 'Bench Press (BBB)', pct: 0.60, deloadPct: 0.50, sets: 5, deloadSets: 3, reps: 10, deloadReps: 5 },
+    supplementary: { type: 'fsl', lift: 'press', name: 'Military Press (FSL 5×5)', sets: 5, reps: 5 },
     accessories: ['barbell-rows', 'lat-pulldown-back', 'lateral-raise-tonal'],
   },
 };
