@@ -4,7 +4,23 @@
   "outputDirectory": ".",
   "framework": null,
   "rewrites": [
-    { "source": "/share/:token", "destination": "/share.html" },
-    { "source": "/strava-callback", "destination": "/api/strava?action=callback" }
+    {
+      "source": "/share/:token",
+      "destination": "/share.html"
+    },
+    {
+      "source": "/strava-callback",
+      "destination": "/api/strava?action=callback"
+    }
+  ],
+  "crons": [
+    {
+      "path": "/api/state?action=weekly-email",
+      "schedule": "0 4 * * 1"
+    },
+    {
+      "path": "/api/state?action=weekly-email",
+      "schedule": "0 5 * * 1"
+    }
   ]
 }

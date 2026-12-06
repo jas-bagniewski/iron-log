@@ -59,6 +59,7 @@
   <div id="loader">Loading…</div>
   <div id="root"></div>
 
+  <script src="/lib/weekly-report.js"></script>
   <script type="text/babel" data-presets="env,react">
     const { useState, useEffect } = React;
 
@@ -5362,6 +5363,33 @@ Context: I'll have already had ~60g whey from 2 daytime Pure Protein shakes. Bia
     // ============================================================
     // Strava connection (Settings). Tokens live server-side; state.strava only
     // records that it is connected and what has been imported.
+    // Weekly report email (Sunday 9pm Pacific, sent by a Vercel cron through
+    // /api/state?action=weekly-email). The button sends this week's now.
+    const WeeklyEmailCard = () => {
+      const [busy, setBusy] = useState(false);
+      const [msg, setMsg] = useState(null);
+      const send = async () => {
+        const secret = cloudSync.getSecret();
+        if (!secret) { setMsg('Set your sync secret first.'); return; }
+        setBusy(true); setMsg(null);
+        try {
+          const r = await fetch('/api/state?action=weekly-email&test=1', { headers: { 'x-sync-secret': secret } });
+          const j = await r.json().catch(() => ({}));
+          setMsg(r.ok ? `Sent to ${j.to}. Check your inbox (and spam the first time).` : (j.error || `HTTP ${r.status}`) + (j.detail && j.detail.message ? `: ${j.detail.message}` : ''));
+        } catch (e) { setMsg(String(e.message || e)); }
+        setBusy(false);
+      };
+      return (
+        <div className="bg-neutral-950 border border-neutral-800 rounded-xl p-5 mb-4">
+          <div className="text-xs uppercase tracking-[0.2em] text-neutral-500 font-mono mb-3">WEEKLY EMAIL</div>
+          <div className="text-sm text-neutral-400 mb-4">Your weekly report is emailed every Sunday at 9pm Pacific. Send this week's now to check it arrives.</div>
+          <button onClick={send} disabled={busy} className="w-full py-2 rounded-lg bg-orange-500 text-black uppercase tracking-wider text-xs font-bold hover:bg-orange-400 disabled:opacity-40">
+            {busy ? 'Sending…' : "Send this week's report now"}
+          </button>
+          {msg && <div className="text-[12px] text-neutral-400 mt-3 leading-snug">{msg}</div>}
+        </div>
+      );
+    };
     const StravaCard = ({ state, onUpdateState, onStravaSync }) => {
       const [busy, setBusy] = useState(false);
       const [msg, setMsg] = useState(null);
@@ -5552,6 +5580,7 @@ Context: I'll have already had ~60g whey from 2 daytime Pure Protein shakes. Bia
           </div>
 
           <StravaCard state={state} onUpdateState={onUpdateState} onStravaSync={onStravaSync} />
+          <WeeklyEmailCard />
 
           <div className="bg-neutral-950 border border-neutral-800 rounded-xl p-5 mb-4">
             <div className="text-xs uppercase tracking-[0.2em] text-neutral-500 font-mono mb-3">COACH SHARE LINK</div>
@@ -6124,6 +6153,20 @@ Context: I'll have already had ~60g whey from 2 daytime Pure Protein shakes. Bia
             } />
 
           <FitnessHero state={state} onOpen={() => onGo('progress', 'overview')} />
+          {(() => {
+            // Sunday from 6pm to Tuesday: the finished week, one tap away.
+            const d = now.getDay(), h = now.getHours();
+            if (!((d === 0 && h >= 18) || d === 1 || d === 2)) return null;
+            return (
+              <Card className="p-4 mb-3 flex items-center gap-3" onClick={() => onGo('report')}>
+                <div className="flex-1">
+                  <div className="text-[14px] font-semibold text-neutral-100">Your week in review</div>
+                  <div className="text-[12px] text-neutral-500">Lifts, runs, Pilates, trends and what to focus on</div>
+                </div>
+                <ChevronRight size={16} className="text-neutral-600" />
+              </Card>
+            );
+          })()}
 
           <Card className="p-4 mb-3" onClick={() => onGo('plan')}>
             <div className="flex items-center justify-between mb-4">
@@ -7142,14 +7185,137 @@ Context: I'll have already had ~60g whey from 2 daytime Pure Protein shakes. Bia
       );
     };
 
-    const ProgressView = ({ state, initialTab, onOpenSettings, onOpenBodyScan, onOpenDiet, onEditCardio, onUpdateState }) => {
+    // ============================================================
+    // WEEKLY REPORT — the week in review (calendar Mon–Sun, Pacific), same
+    // numbers as the Sunday 9pm email: lib/weekly-report.js builds both.
+    // ============================================================
+    const RPT_STATUS = { pr: ['Best yet', 'text-green-400'], up: ['Progressing', 'text-sky-300'], flat: ['Holding', 'text-neutral-400'],
+      plateau: ['Stalled', 'text-amber-300'], down: ['Slipping', 'text-red-400'], baseline: ['Building data', 'text-neutral-500'] };
+    const RPT_COLOR = { strength: 'border-orange-500', run: 'border-sky-400', pilates: 'border-violet-400', all: 'border-green-400', recovery: 'border-amber-300' };
+    // Bars scaled from just under the lowest value, so small changes show.
+    const ZoomBars = ({ values, color = 'bg-orange-500', height = 48 }) => {
+      const vals = values.filter((v) => v > 0);
+      const max = Math.max(1, ...values), lo = vals.length ? Math.min(...vals) * 0.9 : 0;
+      const lastIdx = values.map((v) => v > 0).lastIndexOf(true);
+      return (
+        <div className="flex items-end gap-[3px]" style={{ height }}>
+          {values.map((v, i) => (
+            <div key={i} className={`flex-1 rounded-sm ${color} ${i === lastIdx ? '' : 'opacity-50'}`}
+              style={{ height: v ? `${Math.max(6, ((v - lo) / Math.max(1, max - lo)) * 100)}%` : 0 }} />
+          ))}
+        </div>
+      );
+    };
+    const WeeklyReportView = ({ state, onBack }) => {
+      const R = window.IronReport;
+      const thisSunday = R.addDays(R.mondayOf(R.tzDate(new Date(), R.TZ)), 6);
+      const [weekEnd, setWeekEnd] = useState(() => {
+        // Sunday evening onward the finished week is the one worth reading; earlier in the week, the week so far.
+        return thisSunday;
+      });
+      const r = React.useMemo(() => R.build(state, { weekEnd }), [state, weekEnd]);
+      const s = r.sessions, run = r.running;
+      const fitDelta = r.fitness && r.fitness.prev != null ? r.fitness.score - r.fitness.prev : null;
+      return (
+        <div className="px-5 pb-32 pt-8 max-w-2xl mx-auto">
+          <button onClick={onBack} className="flex items-center gap-1 text-neutral-400 text-[13px] mb-4"><ChevronLeft size={16} /> Back</button>
+          <ScreenHeader eyebrow={r.weekOver ? 'Week in review' : 'Week so far'} title="Weekly report" />
+          <div className="flex items-center justify-between mb-5">
+            <button onClick={() => setWeekEnd(R.addDays(weekEnd, -7))} className="w-10 h-10 rounded-full border border-neutral-800 flex items-center justify-center text-neutral-300"><ChevronLeft size={18} /></button>
+            <div className="text-[15px] font-semibold text-neutral-100">{r.label}</div>
+            <button onClick={() => setWeekEnd(R.addDays(weekEnd, 7))} disabled={weekEnd >= thisSunday}
+              className="w-10 h-10 rounded-full border border-neutral-800 flex items-center justify-center text-neutral-300 disabled:opacity-30"><ChevronRight size={18} /></button>
+          </div>
+
+          <Card className="p-5 mb-3">
+            <div className="grid grid-cols-3 gap-3">
+              <div><div className="text-[11px] text-neutral-500">Sessions</div><div className="font-mono text-2xl font-bold text-neutral-50">{s.total}<span className="text-neutral-600 text-base">/{r.planned}</span></div>
+                <div className="text-[11px] text-neutral-500">{s.lift} lift · {s.run} run · {s.pilates} Pil</div></div>
+              <div><div className="text-[11px] text-neutral-500">Fitness score</div><div className="font-mono text-2xl font-bold text-neutral-50">{r.fitness ? r.fitness.score : '—'}</div>
+                <div className={`text-[11px] ${fitDelta > 0 ? 'text-green-400' : fitDelta < 0 ? 'text-red-400' : 'text-neutral-500'}`}>{fitDelta != null ? `${fitDelta > 0 ? '▲' : fitDelta < 0 ? '▼' : ''}${Math.abs(fitDelta)} vs last wk` : ''}</div></div>
+              <div><div className="text-[11px] text-neutral-500">Cardio cal</div><div className="font-mono text-2xl font-bold text-neutral-50">{r.cardioKcal >= 1000 ? `${(r.cardioKcal / 1000).toFixed(1)}k` : r.cardioKcal}</div></div>
+            </div>
+          </Card>
+
+          {r.wins.length > 0 && (
+            <>
+              <SectionLabel>Wins</SectionLabel>
+              <Card className="p-4 space-y-2">
+                {r.wins.map((w, i) => (
+                  <div key={i} className="flex gap-2 text-[14px]"><Check size={16} strokeWidth={3} className="text-green-400 shrink-0 mt-0.5" /><div><span className="text-neutral-100 font-medium">{w.title}</span> <span className="text-neutral-500">· {w.detail}</span></div></div>
+                ))}
+              </Card>
+            </>
+          )}
+
+          <SectionLabel>Focus next</SectionLabel>
+          <Card className="p-4 space-y-3">
+            {r.focus.length ? r.focus.map((f, i) => (
+              <div key={i} className={`border-l-[3px] ${RPT_COLOR[f.area] || 'border-neutral-600'} pl-3`}>
+                <div className="text-[14px] font-semibold text-neutral-100">{f.title}</div>
+                <div className="text-[13px] text-neutral-400 leading-relaxed">{f.detail}</div>
+              </div>
+            )) : <div className="text-[14px] text-neutral-500">Nothing flagged. Keep going.</div>}
+          </Card>
+
+          <SectionLabel right={<span className="text-[12px] text-neutral-500">est. 1RM · 12 wk</span>}>Strength</SectionLabel>
+          <Card className="divide-y divide-neutral-800/70">
+            {r.strength.lifts.map((l) => {
+              const [label, cls] = RPT_STATUS[l.status];
+              return (
+                <div key={l.lift} className="px-4 py-3 flex items-center gap-3">
+                  <div className="w-[44%] min-w-0">
+                    <div className="text-[15px] font-semibold text-neutral-100">{l.name}</div>
+                    <div className="text-[12px] font-mono text-neutral-400">{l.topSet ? `${l.topSet.w}×${l.topSet.r}` : 'no top set'}{l.e1rm ? ` · ${l.e1rm}` : l.best12 ? ` · best ${l.best12}` : ''}</div>
+                    <div className={`text-[12px] font-semibold ${cls}`}>{label}{l.perMonth ? ` · ${l.perMonth > 0 ? '+' : ''}${l.perMonth} lb/mo` : ''}</div>
+                    {l.weeksToMilestone ? <div className="text-[11px] text-neutral-500">{l.milestone} lb in ~{l.weeksToMilestone} wk at this rate</div> : null}
+                  </div>
+                  <div className="flex-1"><ZoomBars values={l.weekly.map((p) => p.v)} /></div>
+                </div>
+              );
+            })}
+          </Card>
+          <SectionLabel right={<span className="text-[12px] text-neutral-500">4-wk avg {(r.strength.tonnageAvg4 / 1000).toFixed(1)}k lb</span>}>Volume lifted</SectionLabel>
+          <Card className="p-4"><BarChart8 d="strength" values={r.strength.tonnageWeeks.map((w) => w.v)} labels={r.strength.tonnageWeeks.map((w) => w.label.replace(/^(\w+) /, ''))} fmt={(v) => `${Math.round(v / 1000)}k`} /></Card>
+
+          <SectionLabel>Running</SectionLabel>
+          <Card className="p-4">
+            <div className="grid grid-cols-3 gap-3 mb-4">
+              <div><div className="text-[11px] text-neutral-500">Miles</div><div className="font-mono text-xl font-bold text-neutral-50">{run.miles}</div><div className="text-[11px] text-neutral-500">{run.runs} runs · long {run.longest}</div></div>
+              <div><div className="text-[11px] text-neutral-500">Easy pace</div><div className="font-mono text-xl font-bold text-neutral-50">{run.easyPace ? R.fmtPace(run.easyPace) : '—'}</div><div className="text-[11px] text-neutral-500">{run.avgHr ? `avg ♥ ${run.avgHr}` : 'per mile'}</div></div>
+              <div><div className="text-[11px] text-neutral-500">Half pred.</div><div className="font-mono text-xl font-bold text-neutral-50">{run.halfPred ? R.fmtMin(run.halfPred) : '—'}</div>
+                <div className="text-[11px] text-neutral-500">{run.weeksToGoal ? `goal in ~${run.weeksToGoal} wk` : run.halfPred && run.halfPred <= run.goalMin ? 'on goal' : 'goal 1:44:53'}</div></div>
+            </div>
+            <BarChart8 d="run" values={run.weeklyMiles.map((w) => w.v)} labels={run.weeklyMiles.map((w) => w.label.replace(/^(\w+) /, ''))} fmt={(v) => Math.round(v)} />
+          </Card>
+
+          <SectionLabel right={<span className="text-[12px] text-neutral-500">target 2 / week</span>}>Pilates</SectionLabel>
+          <Card className="p-4">
+            <div className="flex gap-6 mb-3">
+              <div><div className="text-[11px] text-neutral-500">This week</div><div className="font-mono text-xl font-bold text-neutral-50">{r.pilates.sessions}/2</div></div>
+              <div><div className="text-[11px] text-neutral-500">Minutes</div><div className="font-mono text-xl font-bold text-neutral-50">{r.pilates.minutes}</div></div>
+              <div><div className="text-[11px] text-neutral-500">2× streak</div><div className="font-mono text-xl font-bold text-neutral-50">{r.pilates.streak} wk</div></div>
+            </div>
+            <BarChart8 d="pilates" values={r.pilates.weekly.map((w) => w.v)} labels={r.pilates.weekly.map((w) => w.label.replace(/^(\w+) /, ''))} target={2} />
+          </Card>
+
+          <SectionLabel right={<span className="text-[12px] text-neutral-500">% of 9 planned</span>}>Consistency</SectionLabel>
+          <Card className="p-4"><BarChart8 d="strength" values={r.consistencyWeeks.map((w) => w.v)} labels={r.consistencyWeeks.map((w) => w.label.replace(/^(\w+) /, ''))} fmt={(v) => `${v}%`} target={100} /></Card>
+
+          <div className="text-[11px] text-neutral-600 mt-4 leading-snug">Calendar weeks, Monday to Sunday (Pacific). Projections assume the last 12 weeks' rate continues and only appear with 3+ weeks of data. The same report is emailed Sunday at 9pm.</div>
+        </div>
+      );
+    };
+
+    const ProgressView = ({ state, initialTab, onOpenSettings, onOpenBodyScan, onOpenDiet, onEditCardio, onUpdateState, onOpenReport }) => {
       const [tab, setTab] = useState(initialTab || 'overview');
       const [selected, setSelected] = useState(null);
       useEffect(() => { if (initialTab) setTab(initialTab); }, [initialTab]);
       if (selected) return <SessionDetailView session={selected} onBack={() => setSelected(null)} state={state} onUpdateState={onUpdateState} />;
       return (
         <div className="px-5 pb-32 pt-8 max-w-2xl mx-auto">
-          <ScreenHeader eyebrow={`Cycle ${state.cycle} · Week ${state.week}`} title="Progress" />
+          <ScreenHeader eyebrow={`Cycle ${state.cycle} · Week ${state.week}`} title="Progress"
+            right={onOpenReport && <button onClick={onOpenReport} className="h-9 px-3 rounded-full border border-neutral-800 text-[12px] font-medium text-neutral-200">Weekly report</button>} />
           <Segmented value={tab} onChange={setTab} options={[['overview', 'Overview'], ['strength', 'Strength'], ['run', 'Running'], ['pilates', 'Pilates'], ['body', 'Body']]} />
           {tab === 'overview' && <OverviewProgress state={state} onEdit={onEditCardio} onOpenSession={setSelected} />}
           {tab === 'strength' && <StrengthProgress state={state} onOpenSession={setSelected} />}
@@ -7168,7 +7334,9 @@ Context: I'll have already had ~60g whey from 2 daytime Pure Protein shakes. Bia
 
     const App = () => {
       const [state, setState] = useState(() => loadState());
-      const [view, setView] = useState('today');
+      const [view, setView] = useState(() => {
+        try { return new URLSearchParams(window.location.search).get('view') === 'report' ? 'report' : 'today'; } catch { return 'today'; }
+      });
       const [progressTab, setProgressTab] = useState(null);
       const [cardioForm, setCardioForm] = useState(null); // entry being logged/edited, or null
       const [activeDayId, setActiveDayId] = useState(state.activeSession?.dayId || null);
@@ -7321,6 +7489,23 @@ Context: I'll have already had ~60g whey from 2 daytime Pure Protein shakes. Bia
           window.removeEventListener('focus', onVis);
         };
       }, []);
+
+      // One fitness score per day in state.fitnessLog, so the weekly report
+      // (in the app and the Sunday email, which cannot run the app's maths)
+      // can show the score and its change. Only after the cloud pull.
+      useEffect(() => {
+        if (!state || !(syncStatus === 'synced' || syncStatus === 'off')) return;
+        const d = todayKey();
+        const snap = fitnessSnapshot(state);
+        if (snap.score == null) return;
+        const log = state.fitnessLog || [];
+        const last = log[log.length - 1];
+        if (last && last.date === d && last.score === snap.score && last.fitnessAge === snap.fitnessAge) return;
+        setState((prev) => {
+          const l = (prev.fitnessLog || []).filter((x) => x.date !== d);
+          return { ...prev, fitnessLog: [...l, { date: d, score: snap.score, fitnessAge: snap.fitnessAge, pillars: snap.pillars }].slice(-400) };
+        });
+      }, [state, syncStatus]);
 
       // Strava: pull new activities on open and on return from background,
       // at most every 10 min, and only after the cloud pull has landed (or the
@@ -7491,7 +7676,8 @@ Context: I'll have already had ~60g whey from 2 daytime Pure Protein shakes. Bia
         <div className="min-h-screen bg-black text-neutral-100">
           {view === 'today' && <TodayView state={state} syncStatus={syncStatus} onSettings={() => setView('settings')} onStartLift={handleStart} onOpenCardio={openCardio} onCoach={() => go('coach')} onGo={go} />}
           {view === 'plan' && <PlanView state={state} onStartLift={handleStart} onOpenCardio={openCardio} onLogExtra={() => setCardioForm({ type: 'run' })} onSkipWeek={() => setState((prev) => skipToNextWeek(prev))} />}
-          {view === 'progress' && <ProgressView state={state} initialTab={progressTab} onOpenSettings={() => setView('settings')} onOpenBodyScan={() => setView('body-scan')} onOpenDiet={() => go('diet')} onEditCardio={setCardioForm} onUpdateState={setState} />}
+          {view === 'progress' && <ProgressView state={state} initialTab={progressTab} onOpenSettings={() => setView('settings')} onOpenBodyScan={() => setView('body-scan')} onOpenDiet={() => go('diet')} onEditCardio={setCardioForm} onUpdateState={setState} onOpenReport={() => go('report')} />}
+          {view === 'report' && <WeeklyReportView state={state} onBack={() => go('progress')} />}
           {view === 'body-scan' && <BodyScanView state={state} onBack={() => go('progress', 'body')} onUpdateState={setState} />}
           {view === 'diet' && <DietView state={state} onBack={() => go('today')} onUpdateState={setState} />}
           {view === 'coach' && <CoachView state={state} onUpdateState={setState} />}
