@@ -460,6 +460,11 @@
     // there is one; a Strava run arriving later replaces it (importStrava).
     // Estimated runs never feed pace, the half prediction or VO2max.
     const OURA_RUN = /run|jog/i;
+    // Pilates: the owner records it only on the Oura (2026-12-07: "too many
+    // devices"), so the ring is the main source. Same rules as runs: a
+    // Pilates session of ours overlapping it wins, a Strava/iFIT copy that
+    // arrives later replaces it in place, nothing is logged twice.
+    const OURA_PILATES = /pilates|barre|reformer/i;
     const importOuraRuns = (state) => {
       const ws = (state.oura && state.oura.workouts) || null;
       if (!ws) return state;
@@ -470,18 +475,35 @@
       const wsIso = weekStartIso(state);
       let changed = false;
       ws.forEach((w) => {
-        if (seen.has(w.id) || !OURA_RUN.test(w.activity || '')) return;
+        const act = `${w.activity || ''} ${w.label || ''}`;
+        const isPil = OURA_PILATES.test(act);
+        if (seen.has(w.id) || !(isPil || OURA_RUN.test(w.activity || ''))) return;
         const t0 = Date.parse(w.start), t1 = Date.parse(w.end);
         if (!(t1 > t0)) { seen.add(w.id); changed = true; return; }
         if (Date.now() - t1 < 2 * 3600_000) return;          // give Strava time
         if (stravaOn && stravaAt < t1) return;                 // Strava has not synced since
         const span = [t0, t1];
-        const covered = cardioLog.some((c) => c.type === 'run' && (
+        const kind = isPil ? 'pilates' : 'run';
+        const covered = cardioLog.some((c) => c.type === kind && (
           (entrySpan(c) && overlapShare(span, entrySpan(c)) >= 0.3) ||
           (!entrySpan(c) && c.date === dateKey(new Date(t0)))));
         seen.add(w.id); changed = true;
         if (covered) return;
         const minutes = (t1 - t0) / 60_000;
+        if (isPil) {
+          const thisWk = new Date(t0).toISOString() >= wsIso;
+          const takenP = new Set(cardioLog.filter((c) => inCurrentWeek(c, wsIso) && c.slot).map((c) => c.slot));
+          const pslot = thisWk ? (['pilates-tue', 'pilates-fri'].find((id) => !takenP.has(id)) || null) : null;
+          cardioLog.push({
+            id: `o-${w.id}`, ouraWorkoutId: w.id, type: 'pilates', slot: pslot, focus: pslot ? CARDIO_SLOTS[pslot].focus : null,
+            date: dateKey(new Date(t0)), distanceMi: null, durationMin: Math.round(minutes * 60) / 60,
+            startedAt: new Date(t0).toISOString(), elapsedMin: minutes, where: null, rpe: null,
+            className: w.label && !/^pilates$/i.test(w.label) ? w.label : 'Pilates', notes: 'Logged from Oura.',
+            loggedAt: new Date(t0).toISOString(), ...(thisWk ? { tw: wsIso } : {}), source: 'oura',
+            hr: w.calories ? { avg: null, max: null, calories: w.calories } : null,
+          });
+          return;
+        }
         const mi = w.distanceM ? Math.round((w.distanceM / 1609.344) * 100) / 100 : null;
         const thisWeek = new Date(t0).toISOString() >= wsIso;
         const taken = new Set(cardioLog.filter((c) => inCurrentWeek(c, wsIso) && c.slot).map((c) => c.slot));
@@ -536,8 +558,9 @@
           const durationMin = isRun ? (a.movingMin || a.elapsedMin) : (a.elapsedMin || a.movingMin);
           cardioLog = cardioLog.map((c) => c === fromOura ? { ...c, id: `s-${a.id}`, stravaId: a.id, source: 'strava', distanceEstimated: false,
             distanceMi: isRun ? a.distanceMi : null, durationMin: Math.round(durationMin * 60) / 60, startedAt: a.start, elapsedMin: a.elapsedMin || null,
-            where: isRun ? (a.indoor ? 'tread' : 'road') : null, notes: '', hr: hr || c.hr || null } : c);
-          merged.push(`${a.distanceMi} mi run (replaced Oura's estimate)`);
+            where: isRun ? (a.indoor ? 'tread' : 'road') : null, notes: '', hr: hr || c.hr || null,
+            className: isRun ? c.className : (a.name || c.className) } : c);
+          merged.push(isRun ? `${a.distanceMi} mi run (replaced Oura's estimate)` : `Pilates${a.name ? ` (${a.name})` : ''} (replaced the Oura entry)`);
           seen.add(a.id);
           continue;
         }
@@ -7166,7 +7189,7 @@ Context: I'll have already had ~60g whey from 2 daytime Pure Protein shakes. Bia
                 const k = cardioKcal(x, weightLb);
                 title = x.kind === 'run' ? cardioEntryTitle(x) : (x.className || x.focus || 'Pilates');
                 right = x.kind === 'run' ? runDist(x) : `${Math.round(x.durationMin)} min`;
-                sub = `${day} · ${k.measured ? '' : '~'}${k.kcal} cal${x.hr && x.hr.avg ? ` · ♥ ${x.hr.avg}` : ''}${x.source === 'strava' ? ' · Strava' : x.source === 'oura' ? ' · Oura, distance estimated' : ''}`;
+                sub = `${day} · ${k.measured ? '' : '~'}${k.kcal} cal${x.hr && x.hr.avg ? ` · ♥ ${x.hr.avg}` : ''}${x.source === 'strava' ? ' · Strava' : x.source === 'oura' ? (x.type === 'run' ? ' · Oura, distance estimated' : ' · Oura') : ''}`;
               }
               return (
                 <button key={x.id} onClick={() => x.kind === 'lift' ? onOpenSession(x.h) : onEdit(x)} className="w-full text-left flex items-center gap-3 px-4 py-3">
