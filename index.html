@@ -6021,9 +6021,9 @@ Context: I'll have already had ~60g whey from 2 daytime Pure Protein shakes. Bia
       if (t > asOfMs || asOfMs - t > 60 * 86_400_000) return null;
       return { vo2: v.value, method: 'oura', day: v.day };
     };
-    const estimateVO2max = (state, asOfMs = Date.now()) => {
-      const fromOura = ouraVo2(state, asOfMs);
-      if (fromOura) return fromOura;
+    const estimateVO2max = (state, asOfMs = Date.now()) => ouraVo2(state, asOfMs) || runVO2max(state, asOfMs);
+    // VO2max from running data alone (distance, time, incline, heart rate).
+    const runVO2max = (state, asOfMs = Date.now()) => {
       const age = (state.bodyStats || {}).age || 45;
       const asOf = dateKey(new Date(asOfMs)), from = dateKey(new Date(asOfMs - 56 * 86_400_000));
       const runs = (state.cardioLog || []).filter((c) => c.type === 'run' && c.distanceMi > 0 && c.durationMin > 0 && !c.distanceEstimated && c.date <= asOf && c.date > from);
@@ -6844,6 +6844,49 @@ Context: I'll have already had ~60g whey from 2 daytime Pure Protein shakes. Bia
       );
     };
 
+    // Running fitness percentile: VO2max estimated from the runs themselves,
+    // placed against men of the owner's age (general population, not runners;
+    // approximate norms: mean by age, SD 7). Mirrors the strength percentile.
+    const runFitness = (state, asOfMs = Date.now()) => {
+      const age = (state.bodyStats || {}).age || 45;
+      const v = runVO2max(state, asOfMs);
+      if (!v) return null;
+      return { ...v, age, pct: Math.max(1, Math.min(99, Math.round(normCdf((v.vo2 - vo2MeanForAge(age)) / VO2_SD) * 100))), fitnessAge: fitnessAgeFor(v.vo2) };
+    };
+    const RunFitnessCard = ({ state }) => {
+      const now = runFitness(state);
+      if (!now) return null;
+      const then = runFitness(state, Date.now() - 28 * 86_400_000);
+      // A change only means something when both numbers were measured the same way.
+      const d = then && then.method === now.method ? now.pct - then.pct : null;
+      const band = bandOf(now.pct);
+      const oura = ouraVo2(state);
+      return (
+        <Card className="p-5 mb-3">
+          <div className="flex items-center justify-between mb-2">
+            <div className="text-[12px] text-neutral-500">Running fitness · men aged {now.age}</div>
+            {d != null && Math.abs(d) >= 1 && <div className={`text-[12px] font-mono ${d > 0 ? 'text-green-400' : 'text-red-400'}`}>{d > 0 ? '▲' : '▼'}{Math.abs(d)} in 4 wk</div>}
+          </div>
+          <div className="flex items-baseline gap-2 mb-4">
+            <div className={`font-mono text-5xl font-bold leading-none ${band.text}`}>{now.pct}<span className="text-xl">{ordSuffix(now.pct)}</span></div>
+            <div className={`text-[13px] font-semibold uppercase tracking-wider ${band.text}`}>{band.label}</div>
+          </div>
+          <PercentileBar pct={now.pct} />
+          <div className="grid grid-cols-3 gap-2 mt-5">
+            <StatTile label="VO₂max" value={`~${Math.round(now.vo2)}`} sub={`avg at ${now.age}: ${Math.round(vo2MeanForAge(now.age))}`} />
+            <StatTile label="Fitness age" value={now.fitnessAge} sub={`you're ${now.age}`} />
+            <StatTile label="Based on" value={`${now.n} run${now.n === 1 ? '' : 's'}`} sub={now.method === 'hr' ? 'pace + HR' : 'pace only'} />
+          </div>
+          <div className="text-[11px] text-neutral-600 mt-3 leading-snug">
+            {now.method === 'hr'
+              ? 'From your speed, incline and heart rate on harder runs (above 75% of max) in the last 8 weeks.'
+              : `From your best run's speed in the last 8 weeks, assuming a steady effort: rough. ${now.easyHr ? 'Your runs with heart rate were too easy to use; a tempo or interval run with heart rate sharpens this.' : 'Runs with heart rate make it much more accurate.'}`}
+            {' '}Compared with men your age in general, not just runners; the norms are approximate.
+            {oura ? ` Oura's own estimate: ${Math.round(oura.vo2)}.` : ''}
+          </div>
+        </Card>
+      );
+    };
     const RunningProgress = ({ state, onEdit }) => {
       const log = state.cardioLog || [];
       const runs = log.filter((c) => c.type === 'run' && c.distanceMi > 0 && c.durationMin > 0).sort((a, b) => (a.date < b.date ? 1 : -1));
@@ -6869,6 +6912,7 @@ Context: I'll have already had ~60g whey from 2 daytime Pure Protein shakes. Bia
       const longest = runs.reduce((m, r) => Math.max(m, r.distanceMi), 0);
       return (
         <>
+          <RunFitnessCard state={state} />
           <Card className="p-5 mb-3">
             <div className="flex items-center justify-between mb-2">
               <div className="text-[12px] text-neutral-500">Predicted half marathon</div>
