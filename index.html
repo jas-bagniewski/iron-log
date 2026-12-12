@@ -469,8 +469,6 @@
       const ws = (state.oura && state.oura.workouts) || null;
       if (!ws) return state;
       const seen = new Set(state.ouraWorkoutIds || []);
-      const stravaOn = !!(state.strava && state.strava.connected);
-      const stravaAt = (state.strava && state.strava.lastSyncAt) || 0;
       let cardioLog = [...(state.cardioLog || [])];
       const wsIso = weekStartIso(state);
       let changed = false;
@@ -480,11 +478,11 @@
         if (seen.has(w.id) || !(isPil || OURA_RUN.test(w.activity || ''))) return;
         const t0 = Date.parse(w.start), t1 = Date.parse(w.end);
         if (!(t1 > t0)) { seen.add(w.id); changed = true; return; }
-        // Runs wait for Strava (its distance is the real one). Pilates does
-        // not: the Oura is its main source, and a Strava/iFIT copy arriving
-        // later replaces the entry in place anyway.
-        if (!isPil && Date.now() - t1 < 2 * 3600_000) return;
-        if (!isPil && stravaOn && stravaAt < t1) return;
+        // No waiting for Strava (2026-12-12): the Oura is the owner's hub and
+        // is worn all the time, so its sessions are logged as soon as they
+        // are seen. A Strava activity for the same time (an outdoor run they
+        // recorded, or the Tread+ posting its real distance) replaces the
+        // entry in place whenever it arrives.
         const span = [t0, t1];
         const kind = isPil ? 'pilates' : 'run';
         const covered = cardioLog.some((c) => c.type === kind && (
@@ -516,7 +514,7 @@
           id: `o-${w.id}`, ouraWorkoutId: w.id, type: 'run', slot, kind: (sl && sl.kind) || 'easy',
           date: dateKey(new Date(t0)), distanceMi: mi, distanceEstimated: true,
           durationMin: Math.round(minutes * 60) / 60, startedAt: new Date(t0).toISOString(), elapsedMin: minutes,
-          where: 'road', rpe: null, className: null, notes: 'Logged from Oura (Strava was not started). Distance is the ring\'s estimate.',
+          where: 'road', rpe: null, className: null, notes: 'Logged from Oura. Distance is the ring\'s estimate.',
           loggedAt: new Date(t0).toISOString(), ...(thisWeek ? { tw: wsIso } : {}), source: 'oura',
           hr: w.calories ? { avg: null, max: null, calories: w.calories } : null,
         });
