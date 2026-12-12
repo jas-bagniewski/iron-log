@@ -480,8 +480,11 @@
         if (seen.has(w.id) || !(isPil || OURA_RUN.test(w.activity || ''))) return;
         const t0 = Date.parse(w.start), t1 = Date.parse(w.end);
         if (!(t1 > t0)) { seen.add(w.id); changed = true; return; }
-        if (Date.now() - t1 < 2 * 3600_000) return;          // give Strava time
-        if (stravaOn && stravaAt < t1) return;                 // Strava has not synced since
+        // Runs wait for Strava (its distance is the real one). Pilates does
+        // not: the Oura is its main source, and a Strava/iFIT copy arriving
+        // later replaces the entry in place anyway.
+        if (!isPil && Date.now() - t1 < 2 * 3600_000) return;
+        if (!isPil && stravaOn && stravaAt < t1) return;
         const span = [t0, t1];
         const kind = isPil ? 'pilates' : 'run';
         const covered = cardioLog.some((c) => c.type === kind && (
@@ -5200,7 +5203,9 @@ Context: I'll have already had ~60g whey from 2 daytime Pure Protein shakes. Bia
           const j = await r.json();
           if (!r.ok) { setOuraMsg(j.error || `HTTP ${r.status}`); return; }
           onUpdateState(importOuraRuns({ ...state, oura: j }));
-          setOuraMsg(`Synced · TDEE ${j.total_burn_7d_avg} cal · readiness ${j.readiness_score_today ?? '—'}`);
+          const wk = j.workouts_error ? ` · workouts could not be read: ${j.workouts_error}`
+            : Array.isArray(j.workouts) ? ` · ${j.workouts.length} Oura workout${j.workouts.length === 1 ? '' : 's'} in 14 days${j.workouts.length ? ` (${[...new Set(j.workouts.map((w) => w.activity || '?'))].slice(0, 6).join(', ')})` : ''}` : '';
+          setOuraMsg(`Synced · TDEE ${j.total_burn_7d_avg} cal · readiness ${j.readiness_score_today ?? '—'}${wk}`);
         } catch (e) {
           setOuraMsg(String(e.message || e));
         } finally {
@@ -7606,7 +7611,7 @@ Context: I'll have already had ~60g whey from 2 daytime Pure Protein shakes. Bia
             const acts = j.activities || [];
             const mark = (r) => backfill ? { ...r, state: { ...r.state, strava: { ...r.state.strava, backfilled90: true } } } : r;
             const preview = importStrava(stateRef.current, acts);
-            setState((prev) => applySeededHr(mark(importStrava(prev, acts)).state));
+            setState((prev) => importOuraRuns(applySeededHr(mark(importStrava(prev, acts)).state)));
             return preview;
           })
           .catch((e) => ({ error: String(e.message || e) }))
