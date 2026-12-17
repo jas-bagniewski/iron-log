@@ -359,6 +359,28 @@
       const tempo = Math.max(6.5, Math.min(9.0, pred ? pred.t / HALF_MI : 9.0));
       return { tempo, interval: tempo - 0.75, easy: tempo + 1.75 };
     };
+    // The Tread run that does the most when an outside run is not happening:
+    // a short quality run of the type the week's speed run is NOT (tempo and
+    // intervals train different things, and both make the 12 faster). Easy
+    // when the legs need it: deload, a hard run in the last day, or a week
+    // already missing its long run (then endurance is what is short).
+    const hardRunNear = (state) => {
+      const yest = dateKey(new Date(Date.now() - 86_400_000));
+      return (state.cardioLog || []).some((c) => c.type === 'run' && c.date >= yest && (isSpeedRun(c) || isLongRun(c) || isHillRun(c)));
+    };
+    const bestTreadRun = (state, p, due) => {
+      const treadAuto = 'Pick any class that matches. It logs itself from Peloton.';
+      if (state.week === 4) return { title: 'Endurance · Tread', target: '30 min', minutes: 30, detail: `Deload week: any 30 min Endurance run, easy. ${treadAuto}` };
+      if (hardRunNear(state)) return { title: 'Recovery · Tread', target: '30 min', minutes: 30,
+        detail: `You ran hard in the last day, so the best run now is an easy one: any 30 min Recovery run. ${treadAuto}` };
+      if (due.long || treadSwitched(state, 'long-sat')) return { title: 'Endurance · Tread', target: '45 min', minutes: 45,
+        detail: `This week is short on long, easy running, so that is what helps most: any 45 min Endurance run, around ${paceLabel(p.easy)}. ${treadAuto}` };
+      return state.week === 1
+        ? { title: 'Intervals · Tread', target: '30 min', minutes: 30,
+            detail: `Any 30 min Intervals run. Your speed run this week is a tempo, so short fast efforts (around ${paceLabel(p.interval)}) add what it does not. ${treadAuto}` }
+        : { title: 'Tempo · Tread', target: '30 min', minutes: 30,
+            detail: `Any 30 min Tempo run. Your speed run this week is intervals, so a steady hard effort (around ${paceLabel(p.tempo)}) adds what it does not. ${treadAuto}` };
+    };
     // Minutes a slot is worth when planning the week's running time.
     const SLOT_MINUTES = { 'hill-run': 35, 'quality-wed': 45, 'easy-mon': 45 };
     const prescribeCardio = (slotId, state) => {
@@ -405,22 +427,7 @@
         };
       }
       if (slot.kind === 'hills') {
-        if (onTread) {
-          const hillClassDone = thisWeekRuns.some((c) => c.where === 'tread' && HILL_NAME.test(c.className || ''));
-          const speedDone = thisWeekRuns.some((c) => c.slot === 'quality-wed');
-          // A hard run today or yesterday (speed, long, hills): go easy instead.
-          const yest = dateKey(new Date(Date.now() - 86_400_000));
-          const hardNear = (state.cardioLog || []).some((c) => c.type === 'run' && c.date >= yest && (isSpeedRun(c) || isLongRun(c) || isHillRun(c)));
-          const easyInstead = cutback || hillClassDone || hardNear;
-          return {
-            title: hardNear && !cutback ? 'Recovery · Tread' : easyInstead ? 'Endurance · Tread' : 'Hills · Tread', target: '30 min', minutes: 30,
-            swap: 'On the Tread this week instead of the hill loop.',
-            detail: (cutback ? 'Deload week: any 30 min Endurance run, easy.'
-              : hardNear ? 'You ran hard in the last day, so make this a 30 min Recovery run. A Hills class can wait for a fresher day.'
-              : hillClassDone ? 'You have already done a Hills class this week, so make this a 30 min Endurance run, easy.'
-              : `Any 30 min Hills run: the closest thing to your loop.${speedDone ? '' : ' Keep a day between this and the speed run.'}`) + ` ${treadAuto}`,
-          };
-        }
+        if (onTread) return { ...bestTreadRun(state, p, due), swap: 'On the Tread this week instead of the hill loop.' };
         return {
           title: 'Your hill loop', target: '~35 min', minutes: 35,
           detail: `The usual loop with the dog, by feel. Push the climbs, ease off on the way down. No pace target: time on the same loop is the measure. ${auto}`,
@@ -433,6 +440,9 @@
             swap: `No long run in ${due.longDays} days: this one goes long instead.`,
             detail: `Any 60 min Endurance run, standing in for the long run. Easy effort, around ${paceLabel(p.easy)}. ${treadAuto}`,
           };
+        }
+        if (due.hills && !cutback) {
+          return { ...bestTreadRun(state, p, due), swap: `No hill run in ${due.hillDays} days: a second quality run replaces it.` };
         }
         const min = cutback ? 30 : 45;
         return {
@@ -453,11 +463,6 @@
         3: { title: 'Intervals · Tread', target: '45 min', minutes: 45,
              detail: `Any 45 min Intervals run. Fast efforts around ${paceLabel(p.interval)}, easy jog between.` },
       }[state.week] || null;
-      if (q && due.hills) {
-        return { title: 'Hills · Tread', target: q.target, minutes: q.minutes,
-          swap: `No hill run in ${due.hillDays} days: hills replace the speed work.`,
-          detail: `Any ${q.target} Hills run, standing in for the hill loop. ${treadAuto}` };
-      }
       return q && { ...q, detail: `${q.detail} ${treadAuto}` };
     };
     const cardioEntryTitle = (c) => c.type === 'pilates'
@@ -504,21 +509,18 @@
     const slotForRun = (c, cls, state, taken) => {
       const open = (id) => !taken.has(id);
       const tread = c.where === 'tread';
-      const name = c.className || '';
-      // Stand-ins for an outside run moved to the Tread this week.
-      // (a Hills class, or the short easy/recovery run suggested after a hard day)
-      if (tread && treadSwitched(state, 'hill-run') && open('hill-run') && (HILL_NAME.test(name) || (cls === 'easy' && c.durationMin <= 35))) return 'hill-run';
+      // Stand-in for the hill run moved to the Tread this week: the short easy
+      // run suggested after a hard day, or the next quality / easy run.
+      const hillSw = tread && treadSwitched(state, 'hill-run');
+      if (hillSw && open('hill-run') && cls === 'easy' && c.durationMin <= 35) return 'hill-run';
       const order = {
         long: ['long-sat'],
         hills: ['hill-run', 'easy-mon'],
-        quality: ['quality-wed', 'easy-mon'],
+        quality: ['quality-wed', ...(hillSw ? ['hill-run'] : []), 'easy-mon'],
         // An easy run only stands for the speed run on deload week, when the speed run is easy.
-        easy: state.week === 4 ? ['easy-mon', 'quality-wed'] : ['easy-mon'],
+        easy: ['easy-mon', ...(hillSw ? ['hill-run'] : []), ...(state.week === 4 ? ['quality-wed'] : [])],
       }[cls] || [];
-      const hit = order.find(open);
-      if (hit) return hit;
-      if (tread && cls !== 'long' && treadSwitched(state, 'hill-run') && open('hill-run')) return 'hill-run';
-      return null;
+      return order.find(open) || null;
     };
     // Slots for this week's imported runs, worked out afresh in the order they
     // were run. Deterministic, so it is safe to call after every import (an
@@ -6307,6 +6309,14 @@ Context: I'll have already had ~60g whey from 2 daytime Pure Protein shakes. Bia
     const TodayView = ({ state, syncStatus, onSettings, onStartLift, onOpenCardio, onCoach, onGo, onTreadSwap }) => {
       const now = new Date();
       const { current, after, repeat } = todayGroups(state);
+      // "Do instead": the next open session of each discipline not on screen,
+      // so a Pilates (or run, or lift) can be picked for today in one tap.
+      const [pickId, setPickId] = useState(null);
+      const openItems = nextGroups(state).flatMap((g) => g.items);
+      const picked = pickId ? openItems.find((it) => it.id === pickId) : null;
+      const shownItems = picked ? [picked] : (current ? current.items : []);
+      const alts = ['strength', 'run', 'pilates'].filter((d) => !shownItems.some((it) => it.d === d))
+        .map((d) => openItems.find((it) => it.d === d)).filter(Boolean);
       const doneToday = doneTodayItems(state);
       const lifted = liftedToday(state);
       const totals = weekTotals(state);
@@ -6388,7 +6398,7 @@ Context: I'll have already had ~60g whey from 2 daytime Pure Protein shakes. Bia
           <SectionLabel right={<button onClick={() => onGo('plan')} className="text-[12px] text-neutral-400">Pick another</button>}>
             {doneToday.length > 0 ? 'Next up' : "Today's training"}
           </SectionLabel>
-          {current ? current.items.map((it) => (
+          {shownItems.length ? shownItems.map((it) => (
             <BlockCard key={it.id} it={it} state={state} onStartLift={onStartLift} onOpenCardio={onOpenCardio} onTreadSwap={onTreadSwap}
               note={it.kind === 'lift' && lifted ? "You've already lifted today. Best saved for tomorrow."
                 : repeat && it.d === 'run' ? "You've already run today. Best saved for another day."
@@ -6399,6 +6409,19 @@ Context: I'll have already had ~60g whey from 2 daytime Pure Protein shakes. Bia
               <div className="text-[20px] font-semibold text-neutral-100">Week's runs and Pilates are done</div>
               <div className="text-[14px] text-neutral-500 mt-1 leading-relaxed">Nothing more to run this week. The week moves on when the last lift is done.</div>
             </Card>
+          )}
+
+          {(alts.length > 0 || picked) && (
+            <div className="flex flex-wrap items-center gap-2 mb-4 px-1">
+              <span className="text-[12px] text-neutral-500">Do instead</span>
+              {alts.map((it) => (
+                <button key={it.id} onClick={() => setPickId(it.id)}
+                  className={`h-9 px-3.5 rounded-full border text-[13px] font-medium ${DISC[it.d].ring} ${DISC[it.d].text} ${DISC[it.d].soft}`}>
+                  {it.d === 'pilates' ? 'Pilates' : it.title}
+                </button>
+              ))}
+              {picked && <button onClick={() => setPickId(null)} className="h-9 px-3.5 rounded-full border border-neutral-800 text-[13px] font-medium text-neutral-400">Back to suggested</button>}
+            </div>
           )}
 
           {age >= 9 && totals.liftsDone < 4 && (
