@@ -128,6 +128,7 @@ const normalize = (a, detail) => ({
   movingMin: a.moving_time ? a.moving_time / 60 : null,
   elapsedMin: a.elapsed_time ? a.elapsed_time / 60 : null,
   indoor: !!a.trainer || !a.start_latlng || a.start_latlng.length === 0,
+  elevFt: a.total_elevation_gain != null ? Math.round(a.total_elevation_gain * 3.28084) : null,
   avgHr: a.has_heartrate && a.average_heartrate ? Math.round(a.average_heartrate) : null,
   maxHr: a.has_heartrate && a.max_heartrate ? Math.round(a.max_heartrate) : null,
   calories: detail && detail.calories ? Math.round(detail.calories) : null,

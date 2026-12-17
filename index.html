@@ -226,38 +226,48 @@
     const DAY_ORDER = ['chest', 'legs', 'back', 'fullbody'];
 
     // ============================================================
-    // RUN + PILATES PLAN (program v4)
+    // RUN + PILATES PLAN (program v5, 2026-12-17)
     // ============================================================
-    // Strength is the priority; running is 3 runs/week (~20-25 mi) building
-    // toward a sub-1:45 half (8:00/mi), Pilates 2x/week for core, glutes, low
-    // back and hamstrings. Weeks are calendar weeks (Mon-Sun). The quality run
-    // rotates with the 5/3/1 week so the hard run eases off on lifting deload.
+    // Strength is the priority. Running is 4 runs a week with one job each:
+    //   Long   12 mi outside (the benchmark: the goal is a faster 12)
+    //   Hills  the owner's ~35 min hill loop with the dog, logged by time
+    //   Speed  Tread, a Peloton class type that rotates with the 5/3/1 week
+    //   Easy   Tread, Endurance or Recovery class
+    // The Tread runs are named by length + class type only, so any class that
+    // matches will do. Nothing is typed in: Strava and the Oura fill the slots
+    // (reslotRuns), and a run that goes missing is covered by the others
+    // (runDue, prescribeCardio). Pilates 2x/week as before.
     const CARDIO_SLOTS = {
+      'long-sat':    { id: 'long-sat',    type: 'run',     kind: 'long',    label: 'Long Run', outdoor: true },
+      'hill-run':    { id: 'hill-run',    type: 'run',     kind: 'hills',   label: 'Hill Run', outdoor: true },
+      'quality-wed': { id: 'quality-wed', type: 'run',     kind: 'quality', label: 'Speed Run' },
       'easy-mon':    { id: 'easy-mon',    type: 'run',     kind: 'easy',    label: 'Easy Run' },
+      // Not in the plan since v5; kept because logged entries reference it.
+      'easy-thu':    { id: 'easy-thu',    type: 'run',     kind: 'easy',    label: 'Easy Run', legacy: true },
       'pilates-tue': { id: 'pilates-tue', type: 'pilates', label: 'Pilates', focus: 'Core, glutes & low back',
                        search: 'Reformer classes tagged core, glutes or back care' },
-      'quality-wed': { id: 'quality-wed', type: 'run',     kind: 'quality', label: 'Quality Run' },
-      'easy-thu':    { id: 'easy-thu',    type: 'run',     kind: 'easy',    label: 'Easy Run (optional)', optional: true },
       'pilates-fri': { id: 'pilates-fri', type: 'pilates', label: 'Pilates', focus: 'Hamstrings, hips & flexibility',
                        search: 'Reformer classes tagged stretch, mobility, hamstrings or hips' },
-      'long-sat':    { id: 'long-sat',    type: 'run',     kind: 'long',    label: 'Long Run' },
     };
-    // A training week is a CHECKLIST, not a calendar: 4 lifts, 3 runs (+1
-    // optional), 2 Pilates, done in any order over however many days it
+    // A training week is a CHECKLIST, not a calendar: 4 lifts, 4 runs,
+    // 2 Pilates, done in any order over however many days it
     // takes. WEEK_PLAN is only the suggested order (heavy legs and hard runs
     // kept apart). The week rolls over when the 4th lift is finished, or when
     // the owner skips ahead from Plan. Slot ids still carry the old weekday
     // names (easy-mon etc.) because logged entries reference them.
     const WEEK_PLAN = [
-      { day: 'Day 1', items: [{ lift: 'chest' }, { slot: 'easy-mon' }] },
+      { day: 'Day 1', items: [{ lift: 'chest' }, { slot: 'hill-run' }] },
       { day: 'Day 2', items: [{ lift: 'legs' }, { slot: 'pilates-tue' }] },
       { day: 'Day 3', items: [{ slot: 'quality-wed' }] },
-      { day: 'Day 4', items: [{ lift: 'back' }, { slot: 'easy-thu' }] },
+      { day: 'Day 4', items: [{ lift: 'back' }, { slot: 'easy-mon' }] },
       { day: 'Day 5', items: [{ lift: 'fullbody' }, { slot: 'pilates-fri' }] },
       { day: 'Day 6', items: [{ slot: 'long-sat' }] },
     ];
-    const LONG_RUN_CAP = 13;
-    const LONG_RUN_DEFAULT = 11;
+    const RUNS_PER_WEEK = 4;
+    const LONG_RUN_MI = 12;
+    const LONG_MIN_MI = 7.5;          // a measured run this long is the long run
+    const OVERDUE_DAYS = 9;           // a weekly run not seen for this long was missed
+    const RUN_PLAN_START = '2026-12-17';
 
     // Pace helpers. Paces are minutes per mile (decimal); the Tread is set in mph.
     const fmtPace = (minPerMi) => {
@@ -302,15 +312,55 @@
       return (state.cardioLog || []).filter((c) => inCurrentWeek(c, ws));
     };
 
-    // Long-run target: the previous training week's long run + 1 mi, capped at 13. Cutback to
-    // ~75% on the lifting deload week.
-    const lastLongRun = (state) => {
-      const ws = weekStartIso(state);
-      const prior = (state.cardioLog || [])
-        .filter((c) => c.type === 'run' && !inCurrentWeek(c, ws) && (c.slot === 'long-sat' || c.kind === 'long') && c.distanceMi > 0)
-        .sort((a, b) => (a.date < b.date ? 1 : -1));
-      return prior[0] || null;
+    // ---- What has been run lately (all from the log, nothing typed in) ----
+    const RUN_KIND_LABEL = { long: 'Long Run', hills: 'Hill Run', quality: 'Speed Run', easy: 'Easy Run' };
+    const HILL_NAME = /hill/i;
+    const QUALITY_NAME = /tempo|interval|hiit|speed|progress|fartlek|threshold|stride/i;
+    const EASY_NAME = /endurance|recovery|fun run|warm.?up|cool.?down|easy|walk/i;
+    const isLongRun = (c) => c.kind === 'long' || c.slot === 'long-sat'
+      || (!c.distanceEstimated && c.distanceMi >= LONG_MIN_MI) || (!!c.distanceEstimated && c.durationMin >= 75);
+    const isHillRun = (c) => c.kind === 'hills' || c.slot === 'hill-run' || HILL_NAME.test(c.className || '');
+    const isSpeedRun = (c) => c.kind === 'quality';
+    // Whole days since the last run passing `test`, counted from `floor` at
+    // the earliest: hill and speed runs were not part of the plan before it
+    // started, so they are not "overdue" on day one. Long runs were.
+    const daysSinceRun = (state, test, floor = RUN_PLAN_START) => {
+      const last = (state.cardioLog || []).filter((c) => c.type === 'run' && test(c))
+        .reduce((m, c) => (c.date > m ? c.date : m), floor);
+      return Math.max(0, Math.round((parseDateKey(todayKey()) - parseDateKey(last)) / 86_400_000));
     };
+    // "Switch to tread" (Today / Plan): this training week the owner is doing
+    // the long run or the hill run on the Tread. Resets itself with the week.
+    const treadSwitched = (state, slotId) => {
+      const t = state.treadSwap;
+      return !!(t && t.tw === weekStartIso(state) && (t.slots || []).includes(slotId));
+    };
+    const toggleTreadSwap = (state, slotId) => {
+      const ws = weekStartIso(state);
+      const cur = state.treadSwap && state.treadSwap.tw === ws ? (state.treadSwap.slots || []) : [];
+      const slots = cur.includes(slotId) ? cur.filter((x) => x !== slotId) : [...cur, slotId];
+      return reslotRuns({ ...state, treadSwap: { tw: ws, slots } });
+    };
+    // A weekly run that has not shown up for OVERDUE_DAYS was missed, and the
+    // remaining runs cover for it (unless it was moved to the Tread on purpose).
+    const runDue = (state) => {
+      const longDays = daysSinceRun(state, isLongRun, '2026-12-08'), hillDays = daysSinceRun(state, isHillRun), speedDays = daysSinceRun(state, isSpeedRun);
+      return { longDays, hillDays, speedDays,
+        long: longDays >= OVERDUE_DAYS && !treadSwitched(state, 'long-sat'),
+        hills: hillDays >= OVERDUE_DAYS && !treadSwitched(state, 'hill-run'),
+        speed: speedDays >= OVERDUE_DAYS };
+    };
+    // Tread paces follow fitness: tempo is the predicted half-marathon pace
+    // from the best recent run (never slower than 9:00/mi), intervals 45 s/mi
+    // quicker, easy 1:45 slower.
+    const trainingPaces = (state) => {
+      const runs = (state.cardioLog || []).filter((c) => c.type === 'run' && c.distanceMi > 0 && c.durationMin > 0 && c.kind !== 'hills');
+      const pred = predictHalf(runs);
+      const tempo = Math.max(6.5, Math.min(9.0, pred ? pred.t / HALF_MI : 9.0));
+      return { tempo, interval: tempo - 0.75, easy: tempo + 1.75 };
+    };
+    // Minutes a slot is worth when planning the week's running time.
+    const SLOT_MINUTES = { 'hill-run': 35, 'quality-wed': 45, 'easy-mon': 45 };
     const prescribeCardio = (slotId, state) => {
       const slot = CARDIO_SLOTS[slotId];
       const cutback = state.week === 4;
@@ -321,46 +371,98 @@
           detail: `Ultra 1: ${slot.search}. Note the class name when you log it so the good ones are easy to repeat.`,
         };
       }
-      if (slot.kind === 'easy') {
-        const mi = cutback ? 3 : (slot.optional ? 3 : 4);
-        return {
-          title: 'Easy, conversational',
-          target: `${mi} mi`, distanceMi: mi,
-          detail: `Conversational — you could talk in full sentences. ${paceLabel(10.75)} or slower. ${slot.optional ? 'Only if your legs feel good after deadlifts.' : 'Tread or road.'}`,
-        };
-      }
+      const p = trainingPaces(state);
+      const due = runDue(state);
+      const onTread = !!slot.outdoor && treadSwitched(state, slotId);
+      const auto = 'Nothing to log: it comes in from Strava or the Oura.';
+      const treadAuto = 'Pick any class that matches. It logs itself from Peloton.';
+      const thisWeekRuns = cardioThisWeek(state).filter((c) => c.type === 'run');
       if (slot.kind === 'long') {
-        const last = lastLongRun(state);
-        const base = last ? last.distanceMi : LONG_RUN_DEFAULT - 1;
-        let mi = Math.min(LONG_RUN_CAP, Math.round(base) + 1);
-        if (cutback) mi = Math.max(6, Math.round(base * 0.75));
-        const atCap = !cutback && last && last.distanceMi >= LONG_RUN_CAP;
+        const fast = !cutback && (state.week === 2 || due.speed);
+        const why = due.speed ? `No speed run in the last ${due.speedDays} days, so` : 'This week';
+        if (onTread) {
+          // Sized from the week so far: the week's usual running time, less
+          // what is done and what is still planned, as Peloton class lengths.
+          const done = thisWeekRuns.reduce((a, c) => a + (c.durationMin || 0), 0);
+          const taken = new Set(thisWeekRuns.map((c) => c.slot));
+          const left = Object.keys(SLOT_MINUTES).filter((id) => !taken.has(id)).reduce((a, id) => a + SLOT_MINUTES[id], 0);
+          const want = (cutback ? 170 : 240) - done - left;
+          const min = !cutback && want >= 53 ? 60 : 45;
+          return {
+            title: 'Endurance · Tread', target: `${min} min`, minutes: min, swap: 'On the Tread this week instead of the 12 miles outside.',
+            detail: `Any ${min} min Endurance run. Sized from what you have run this week (${Math.round(done)} min so far). Easy effort, around ${paceLabel(p.easy)}.`
+              + (fast ? ` ${why} run the last 10 min at ${paceLabel(p.tempo)}.` : '') + ` ${treadAuto}`,
+          };
+        }
+        const mi = cutback ? 8 : LONG_RUN_MI;
         return {
-          title: cutback ? 'Cutback week, easy' : atCap ? 'Last 2 mi at 8:30' : 'Easy, steady',
+          title: cutback ? 'Cutback week, easy' : fast ? 'Last 2 mi fast' : 'Easy, steady',
           target: `${mi} mi`, distanceMi: mi,
-          detail: atCap
-            ? `Distance is built. Run the first ${mi - 2} mi easy, then the last 2 mi at ${paceLabel(8.5)}.`
-            : cutback
-              ? 'Deload week — shorter on purpose so the legs absorb the build.'
-              : `Easy, ${paceLabel(10.75)} or slower. Fuel with something if you go past 10 mi. Road if you can.`,
+          swap: fast && due.speed ? `No speed run in ${due.speedDays} days: finish this one fast.` : null,
+          detail: (cutback ? 'Deload week: shorter on purpose so the legs absorb the last three weeks.'
+            : fast ? `${why} run the first ${mi - 2} mi easy, then the last 2 mi at about ${fmtPace(p.tempo + 0.25)}/mi.`
+            : 'Easy and steady, a pace you could talk at. Take something to eat or drink past 10 mi.') + ` ${auto}`,
         };
       }
-      // Quality run rotates with the 5/3/1 week.
+      if (slot.kind === 'hills') {
+        if (onTread) {
+          const hillClassDone = thisWeekRuns.some((c) => c.where === 'tread' && HILL_NAME.test(c.className || ''));
+          const speedDone = thisWeekRuns.some((c) => c.slot === 'quality-wed');
+          // A hard run today or yesterday (speed, long, hills): go easy instead.
+          const yest = dateKey(new Date(Date.now() - 86_400_000));
+          const hardNear = (state.cardioLog || []).some((c) => c.type === 'run' && c.date >= yest && (isSpeedRun(c) || isLongRun(c) || isHillRun(c)));
+          const easyInstead = cutback || hillClassDone || hardNear;
+          return {
+            title: hardNear && !cutback ? 'Recovery · Tread' : easyInstead ? 'Endurance · Tread' : 'Hills · Tread', target: '30 min', minutes: 30,
+            swap: 'On the Tread this week instead of the hill loop.',
+            detail: (cutback ? 'Deload week: any 30 min Endurance run, easy.'
+              : hardNear ? 'You ran hard in the last day, so make this a 30 min Recovery run. A Hills class can wait for a fresher day.'
+              : hillClassDone ? 'You have already done a Hills class this week, so make this a 30 min Endurance run, easy.'
+              : `Any 30 min Hills run: the closest thing to your loop.${speedDone ? '' : ' Keep a day between this and the speed run.'}`) + ` ${treadAuto}`,
+          };
+        }
+        return {
+          title: 'Your hill loop', target: '~35 min', minutes: 35,
+          detail: `The usual loop with the dog, by feel. Push the climbs, ease off on the way down. No pace target: time on the same loop is the measure. ${auto}`,
+        };
+      }
+      if (slot.kind === 'easy') {
+        if (due.long && !cutback) {
+          return {
+            title: 'Endurance · Tread', target: '60 min', minutes: 60,
+            swap: `No long run in ${due.longDays} days: this one goes long instead.`,
+            detail: `Any 60 min Endurance run, standing in for the long run. Easy effort, around ${paceLabel(p.easy)}. ${treadAuto}`,
+          };
+        }
+        const min = cutback ? 30 : 45;
+        return {
+          title: cutback ? 'Recovery · Tread' : 'Endurance · Tread', target: `${min} min`, minutes: min,
+          detail: `Any ${min} min ${cutback ? 'Recovery or Endurance' : 'Endurance'} run${cutback ? '' : ' (a Recovery run is fine if the legs are heavy)'}. You could talk in full sentences: ${paceLabel(p.easy)} or slower. ${treadAuto}`,
+        };
+      }
+      // Speed run: the class type rotates with the 5/3/1 week.
+      if (cutback) {
+        return { title: 'Endurance · Tread', target: '30 min', minutes: 30,
+          detail: `Deload week: no speed work. Any 30 min Endurance run, easy. ${treadAuto}` };
+      }
       const q = {
-        1: { title: 'Tempo', target: '~5 mi', distanceMi: 5,
-             detail: `1 mi easy warm-up · 3 mi at ${paceLabel(9.0)} — comfortably hard · 1 mi easy cool-down.` },
-        2: { title: 'Intervals', target: '~5 mi', distanceMi: 5,
-             detail: `1 mi easy · 6 × 800 m (0.5 mi) at ${paceLabel(8.25)} with 2 min easy jog between · 1 mi easy.` },
-        3: { title: 'Progression', target: '5 mi', distanceMi: 5,
-             detail: `Start at ${paceLabel(10.5)}, drop ~25 s/mi each mile, finish mile 5 at ${paceLabel(8.75)}.` },
-        4: { title: 'Easy + strides', target: '3 mi', distanceMi: 3,
-             detail: `Deload week: 3 mi easy, then 4 × 20 s strides (fast, relaxed) with full walk-back recovery.` },
+        1: { title: 'Tempo · Tread', target: '45 min', minutes: 45,
+             detail: `Any 45 min Tempo run. The hard blocks should feel comfortably hard, around ${paceLabel(p.tempo)}.` },
+        2: { title: 'Intervals · Tread', target: '30 min', minutes: 30,
+             detail: `Any 30 min Intervals run. Fast efforts around ${paceLabel(p.interval)}, easy jog between.` },
+        3: { title: 'Intervals · Tread', target: '45 min', minutes: 45,
+             detail: `Any 45 min Intervals run. Fast efforts around ${paceLabel(p.interval)}, easy jog between.` },
       }[state.week] || null;
-      return q;
+      if (q && due.hills) {
+        return { title: 'Hills · Tread', target: q.target, minutes: q.minutes,
+          swap: `No hill run in ${due.hillDays} days: hills replace the speed work.`,
+          detail: `Any ${q.target} Hills run, standing in for the hill loop. ${treadAuto}` };
+      }
+      return q && { ...q, detail: `${q.detail} ${treadAuto}` };
     };
     const cardioEntryTitle = (c) => c.type === 'pilates'
       ? `Pilates${c.className ? ` · ${c.className}` : ''}`
-      : `${(CARDIO_SLOTS[c.slot] && CARDIO_SLOTS[c.slot].label.replace(' (optional)', '')) || 'Run'}${c.where === 'road' ? ' · Road' : c.where === 'tread' ? ' · Tread' : ''}`;
+      : `${(CARDIO_SLOTS[c.slot] && CARDIO_SLOTS[c.slot].label) || RUN_KIND_LABEL[c.kind] || 'Run'}${c.where === 'road' ? ' · Road' : c.where === 'tread' ? ' · Tread' : ''}`;
 
     // ============================================================
     // STRAVA IMPORT
@@ -385,19 +487,64 @@
     const stravaHr = (a) => (a.avgHr || a.maxHr || a.calories)
       ? { avg: a.avgHr || null, max: a.maxHr || null, calories: a.calories || null, stravaId: a.id }
       : null;
-    // Which open run slot an imported run fills this week. Long only when it is
-    // long enough to be the long run; quality by name or pace; else easy.
-    const pickRunSlot = (a, state, taken) => {
+    // What kind of run an imported entry was. Outside: the long run by
+    // distance, otherwise the hill loop (unless Strava shows it was flat).
+    // The Oura alone has no trustworthy distance, so it goes by time. Tread:
+    // by the Peloton class name, then by pace.
+    const runClass = (c) => {
+      const mi = c.distanceMi || 0, min = c.durationMin || 0, name = `${c.className || ''} ${c.notes || ''}`;
+      if (c.source === 'oura' || c.distanceEstimated) return min >= 75 ? 'long' : 'hills';
+      if (mi >= LONG_MIN_MI) return 'long';
+      if (c.where === 'road') return c.elevFt != null && mi > 0 && c.elevFt / mi < 40 ? 'easy' : 'hills';
+      if (HILL_NAME.test(name) || QUALITY_NAME.test(name)) return 'quality';
+      if (EASY_NAME.test(name)) return 'easy';
+      return mi >= 2 && min / mi < 9.75 ? 'quality' : 'easy';
+    };
+    // Which open slot a run fills this week; null = an extra run.
+    const slotForRun = (c, cls, state, taken) => {
       const open = (id) => !taken.has(id);
-      const longRx = prescribeCardio('long-sat', state);
-      const longMin = longRx && longRx.distanceMi ? longRx.distanceMi * 0.7 : 7;
-      const pace = a.distanceMi > 0 && a.movingMin ? a.movingMin / a.distanceMi : null;
-      const looksQuality = /tempo|interval|progress|stride|speed|hill|fartlek|threshold/i.test(a.name || '')
-        || (pace && pace < 9.75 && a.distanceMi >= 2);
-      if (a.distanceMi >= longMin && open('long-sat')) return 'long-sat';
-      if (looksQuality && open('quality-wed')) return 'quality-wed';
-      for (const id of ['easy-mon', 'easy-thu', 'quality-wed']) if (open(id)) return id;
-      return null; // extra run: still counts toward the week's miles
+      const tread = c.where === 'tread';
+      const name = c.className || '';
+      // Stand-ins for an outside run moved to the Tread this week.
+      // (a Hills class, or the short easy/recovery run suggested after a hard day)
+      if (tread && treadSwitched(state, 'hill-run') && open('hill-run') && (HILL_NAME.test(name) || (cls === 'easy' && c.durationMin <= 35))) return 'hill-run';
+      const order = {
+        long: ['long-sat'],
+        hills: ['hill-run', 'easy-mon'],
+        quality: ['quality-wed', 'easy-mon'],
+        // An easy run only stands for the speed run on deload week, when the speed run is easy.
+        easy: state.week === 4 ? ['easy-mon', 'quality-wed'] : ['easy-mon'],
+      }[cls] || [];
+      const hit = order.find(open);
+      if (hit) return hit;
+      if (tread && cls !== 'long' && treadSwitched(state, 'hill-run') && open('hill-run')) return 'hill-run';
+      return null;
+    };
+    // Slots for this week's imported runs, worked out afresh in the order they
+    // were run. Deterministic, so it is safe to call after every import (an
+    // Oura entry replaced by its Strava copy lands in the right slot). Runs
+    // typed in by hand keep the slot they were given.
+    const reslotRuns = (state) => {
+      const ws = weekStartIso(state);
+      const log = state.cardioLog || [];
+      const wk = log.filter((c) => c.type === 'run' && inCurrentWeek(c, ws));
+      const isAuto = (c) => c.source === 'strava' || c.source === 'oura';
+      const auto = wk.filter(isAuto).sort((a, b) => ((a.startedAt || a.loggedAt || a.date) < (b.startedAt || b.loggedAt || b.date) ? -1 : 1));
+      if (!auto.length) return state;
+      const taken = new Set(wk.filter((c) => !isAuto(c) && c.slot).map((c) => c.slot));
+      const upd = new Map();
+      // Long run moved to the Tread: this week's longest easy Tread run (40+ min) stands in for it.
+      const standIn = treadSwitched(state, 'long-sat') && !taken.has('long-sat')
+        ? auto.filter((c) => c.where === 'tread' && c.durationMin >= 40 && runClass(c) !== 'quality').reduce((m, c) => (!m || c.durationMin >= m.durationMin ? c : m), null) : null;
+      if (standIn) taken.add('long-sat');
+      auto.forEach((c) => {
+        const cls = runClass(c);
+        const slot = c === standIn ? 'long-sat' : slotForRun(c, cls, state, taken);
+        if (slot) taken.add(slot);
+        if (slot !== (c.slot || null) || cls !== c.kind) upd.set(c.id, { slot, kind: cls });
+      });
+      if (!upd.size) return state;
+      return { ...state, cardioLog: log.map((c) => (upd.has(c.id) ? { ...c, ...upd.get(c.id) } : c)) };
     };
     // Heart rate from a second recording. Peloton does not pass heart rate on
     // to Strava, so the owner records the same session in the Strava app (as
@@ -507,11 +654,9 @@
         }
         const mi = w.distanceM ? Math.round((w.distanceM / 1609.344) * 100) / 100 : null;
         const thisWeek = new Date(t0).toISOString() >= wsIso;
-        const taken = new Set(cardioLog.filter((c) => inCurrentWeek(c, wsIso) && c.slot).map((c) => c.slot));
-        const slot = thisWeek ? pickRunSlot({ distanceMi: mi || 0, movingMin: minutes, name: w.label || '' }, state, taken) : null;
-        const sl = slot ? CARDIO_SLOTS[slot] : null;
+        // Slot and kind are set by reslotRuns below.
         cardioLog.push({
-          id: `o-${w.id}`, ouraWorkoutId: w.id, type: 'run', slot, kind: (sl && sl.kind) || 'easy',
+          id: `o-${w.id}`, ouraWorkoutId: w.id, type: 'run', slot: null, kind: minutes >= 75 ? 'long' : 'hills',
           date: dateKey(new Date(t0)), distanceMi: mi, distanceEstimated: true,
           durationMin: Math.round(minutes * 60) / 60, startedAt: new Date(t0).toISOString(), elapsedMin: minutes,
           where: 'road', rpe: null, className: null, notes: 'Logged from Oura. Distance is the ring\'s estimate.',
@@ -521,7 +666,7 @@
       });
       if (!changed) return state;
       cardioLog.sort((x, y) => (x.date === y.date ? (x.loggedAt < y.loggedAt ? 1 : -1) : (x.date < y.date ? 1 : -1)));
-      return { ...state, cardioLog, ouraWorkoutIds: Array.from(seen).slice(-300) };
+      return reslotRuns({ ...state, cardioLog, ouraWorkoutIds: Array.from(seen).slice(-300) });
     };
     const importStrava = (state, activities) => {
       const s = state.strava || {};
@@ -560,7 +705,8 @@
           cardioLog = cardioLog.map((c) => c === fromOura ? { ...c, id: `s-${a.id}`, stravaId: a.id, source: 'strava', distanceEstimated: false,
             distanceMi: isRun ? a.distanceMi : null, durationMin: Math.round(durationMin * 60) / 60, startedAt: a.start, elapsedMin: a.elapsedMin || null,
             where: isRun ? (a.indoor ? 'tread' : 'road') : null, notes: '', hr: hr || c.hr || null,
-            className: isRun ? c.className : (a.name || c.className) } : c);
+            elevFt: isRun && !a.indoor && a.elevFt != null ? a.elevFt : null,
+            className: a.name || c.className } : c);
           merged.push(isRun ? `${a.distanceMi} mi run (replaced Oura's estimate)` : `Pilates${a.name ? ` (${a.name})` : ''} (replaced the Oura entry)`);
           seen.add(a.id);
           continue;
@@ -577,8 +723,8 @@
         const taken = new Set(cardioLog.filter((c) => inCurrentWeek(c, ws) && c.slot).map((c) => c.slot));
         let slot = null;
         if (thisWeek) {
-          slot = isRun ? pickRunSlot(a, state, taken)
-            : ['pilates-tue', 'pilates-fri'].find((id) => !taken.has(id)) || null;
+          // Runs get their slot from reslotRuns at the end.
+          slot = isRun ? null : ['pilates-tue', 'pilates-fri'].find((id) => !taken.has(id)) || null;
         }
         const sl = slot ? CARDIO_SLOTS[slot] : null;
         const durationMin = isRun ? (a.movingMin || a.elapsedMin) : (a.elapsedMin || a.movingMin);
@@ -592,7 +738,8 @@
           durationMin: Math.round(durationMin * 60) / 60,
           where: isRun ? (a.indoor ? 'tread' : 'road') : null,
           rpe: null,
-          className: !isRun ? (a.name || null) : null,
+          className: a.name || null, // Pilates class, or the Peloton run class ("45 min Tempo Run")
+          elevFt: isRun && !a.indoor && a.elevFt != null ? a.elevFt : undefined,
           notes: '',
           loggedAt: a.start,
           ...(thisWeek ? { tw: ws } : {}),
@@ -626,12 +773,12 @@
       cardioLog.sort((x, y) => (x.date === y.date ? (x.loggedAt < y.loggedAt ? 1 : -1) : (x.date < y.date ? 1 : -1)));
       const latest = activities.reduce((m, a) => Math.max(m, Math.floor(new Date(a.start).getTime() / 1000)), s.after || 0);
       return {
-        state: {
+        state: reslotRuns({
           ...state,
           cardioLog: cardioLog.slice(0, 1000),
           history,
           strava: { ...s, connected: true, after: latest, importedIds: Array.from(seen).slice(-500), pendingStrength: stillPending, pendingHr: keepHr, lastSyncAt: Date.now() },
-        },
+        }),
         added, merged, skipped,
       };
     };
@@ -702,7 +849,7 @@
         const thisWeek = loggedAt >= ws;
         const taken = new Set(cardioLog.filter((c) => inCurrentWeek(c, ws) && c.slot).map((c) => c.slot));
         const slot = !thisWeek ? null
-          : (e.type === 'run' ? ['easy-mon', 'easy-thu'] : ['pilates-tue', 'pilates-fri']).find((id) => !taken.has(id)) || null;
+          : (e.type === 'run' ? ['easy-mon'] : ['pilates-tue', 'pilates-fri']).find((id) => !taken.has(id)) || null;
         const { local, ...rest } = e;
         cardioLog.push({ ...rest, slot, kind: e.type === 'run' ? 'easy' : undefined, focus: e.type === 'pilates' && slot ? CARDIO_SLOTS[slot].focus : undefined,
           date: dateKey(at), rpe: null, notes: e.notes || '',
@@ -1455,9 +1602,9 @@ Context: I'll have already had ~60g whey from 2 daytime Pure Protein shakes. Bia
           recent_sessions: recent,
         },
         recovery: oura,
-        // Program v4: runs + Pilates. Goal: half marathon at 8:00/mi; strength stays priority.
+        // Program v5: runs + Pilates. Goal: a faster 12 miles; strength stays priority.
         cardio: {
-          goal: 'Half marathon at 8:00/mi (~1:45); 3 runs + 2 Pilates per week; strength is the priority',
+          goal: 'General fitness and a faster weekly 12-mile run (no race). 4 runs a week: 12 mi long run outside, a ~35 min hill loop outside, one speed run and one easy run on the Peloton Tread; plus 2 Pilates. Strength is the priority',
           thisWeek: cardioThisWeek(state).map((c) => ({
             date: c.date, type: c.type, slot: c.slot, miles: c.distanceMi,
             pace: c.type === 'run' && c.distanceMi ? fmtPace(c.durationMin / c.distanceMi) : undefined,
@@ -5830,17 +5977,17 @@ Context: I'll have already had ~60g whey from 2 daytime Pure Protein shakes. Bia
         const rx = prescribeCardio(it.slot, state);
         const entry = thisWeek.find((c) => c.slot === it.slot);
         return { kind: 'cardio', d: sl.type === 'run' ? 'run' : 'pilates', id: it.slot, slot: sl, rx, entry, done: !!entry,
-          title: sl.type === 'run' ? `${sl.label.replace(' (optional)', '')}` : 'Pilates', optional: !!sl.optional };
+          title: sl.type === 'run' ? sl.label : 'Pilates', optional: false,
+          canTread: !!sl.outdoor && !entry, onTread: !!sl.outdoor && treadSwitched(state, it.slot) };
       });
     };
     const weekTotals = (state) => {
       const thisWeek = cardioThisWeek(state);
       const liftsDone = DAY_ORDER.filter((d) => (state.completedThisWeek || {})[d]).length;
       const miles = thisWeek.filter((c) => c.type === 'run').reduce((a, c) => a + (c.distanceMi || 0), 0);
-      const plannedMiles = Object.values(CARDIO_SLOTS).filter((sl) => sl.type === 'run' && !sl.optional)
-        .reduce((a, sl) => a + ((prescribeCardio(sl.id, state) || {}).distanceMi || 0), 0);
+      const runs = thisWeek.filter((c) => c.type === 'run').length;
       const pilates = thisWeek.filter((c) => c.type === 'pilates').length;
-      return { liftsDone, miles: Math.round(miles * 10) / 10, plannedMiles, pilates };
+      return { liftsDone, miles: Math.round(miles * 10) / 10, runs, pilates };
     };
     const itemSubtitle = (it) => {
       if (it.kind === 'lift') return `${it.tpl.mainName} · ${it.sets} sets · ~${it.minutes} min`;
@@ -5862,7 +6009,8 @@ Context: I'll have already had ~60g whey from 2 daytime Pure Protein shakes. Bia
     // ============================================================
     // TRAINING BLOCK CARD (Today) — one card per discipline
     // ============================================================
-    const BlockCard = ({ it, state, onStartLift, onOpenCardio, note }) => {
+    const BlockCard = ({ it, state, onStartLift, onOpenCardio, onTreadSwap, note: noteIn }) => {
+      const note = noteIn || (it.rx && it.rx.swap) || null;
       const D = DISC[it.d];
       const [showHow, setShowHow] = useState(false);
       const action = () => it.kind === 'lift' ? onStartLift(it.id) : onOpenCardio(it.id, it.entry);
@@ -5931,6 +6079,11 @@ Context: I'll have already had ~60g whey from 2 daytime Pure Protein shakes. Bia
                 </button>
               )}
             </div>
+            {it.canTread && onTreadSwap && (
+              <button onClick={() => onTreadSwap(it.id)} className="w-full mt-3 text-[13px] font-medium text-neutral-400 text-center">
+                {it.onTread ? 'Back to running it outside' : 'Switch to tread this week'}
+              </button>
+            )}
           </div>
         </div>
       );
@@ -5983,7 +6136,7 @@ Context: I'll have already had ~60g whey from 2 daytime Pure Protein shakes. Bia
     // FITNESS SCORE (Today hero) — one number from four pillars, each 0–100:
     //   Strength    overall strength percentile (age + bodyweight adjusted)
     //   Endurance   estimated VO2max as a percentile for men of your age
-    //   Consistency share of the 9 planned weekly sessions, last 4 full weeks
+    //   Consistency share of the 10 planned weekly sessions, last 4 full weeks
     //   Recovery    7-day average Oura readiness (left out until there is data)
     // Score = mean of the pillars that have data. Trends compare with the same
     // calculation as of 28 days ago (Recovery has no 4-week history).
@@ -6029,7 +6182,7 @@ Context: I'll have already had ~60g whey from 2 daytime Pure Protein shakes. Bia
     const runVO2max = (state, asOfMs = Date.now()) => {
       const age = (state.bodyStats || {}).age || 45;
       const asOf = dateKey(new Date(asOfMs)), from = dateKey(new Date(asOfMs - 56 * 86_400_000));
-      const runs = (state.cardioLog || []).filter((c) => c.type === 'run' && c.distanceMi > 0 && c.durationMin > 0 && !c.distanceEstimated && c.date <= asOf && c.date > from);
+      const runs = (state.cardioLog || []).filter((c) => c.type === 'run' && c.distanceMi > 0 && c.durationMin > 0 && !c.distanceEstimated && c.kind !== 'hills' && c.date <= asOf && c.date > from);
       if (!runs.length) return null;
       const seenMax = runs.reduce((m, r) => Math.max(m, (r.hr && r.hr.max) || 0), 0);
       const hrMax = Math.max(208 - 0.7 * age, seenMax);
@@ -6069,7 +6222,7 @@ Context: I'll have already had ~60g whey from 2 daytime Pure Protein shakes. Bia
         const lift = liftDates.filter(inWk).length;
         const run = cardio.filter((c) => c.type === 'run' && inWk(c.date)).length;
         const pil = cardio.filter((c) => c.type === 'pilates' && inWk(c.date)).length;
-        total += (Math.min(lift, 4) + Math.min(run, 3) + Math.min(pil, 2)) / 9;
+        total += (Math.min(lift, 4) + Math.min(run, RUNS_PER_WEEK) + Math.min(pil, 2)) / 10;
       }
       const anyData = liftDates.length + cardio.length > 0;
       return anyData ? Math.round((total / 4) * 100) : null;
@@ -6151,7 +6304,7 @@ Context: I'll have already had ~60g whey from 2 daytime Pure Protein shakes. Bia
       );
     };
 
-    const TodayView = ({ state, syncStatus, onSettings, onStartLift, onOpenCardio, onCoach, onGo }) => {
+    const TodayView = ({ state, syncStatus, onSettings, onStartLift, onOpenCardio, onCoach, onGo, onTreadSwap }) => {
       const now = new Date();
       const { current, after, repeat } = todayGroups(state);
       const doneToday = doneTodayItems(state);
@@ -6201,7 +6354,7 @@ Context: I'll have already had ~60g whey from 2 daytime Pure Protein shakes. Bia
             </div>
             <div className="grid grid-cols-3 gap-4">
               <Meter d="strength" label="Strength" value={totals.liftsDone} target={4} />
-              <Meter d="run" label="Running" value={totals.miles} target={totals.plannedMiles} unit="mi" />
+              <Meter d="run" label="Running" value={totals.runs} target={RUNS_PER_WEEK} />
               <Meter d="pilates" label="Pilates" value={totals.pilates} target={2} />
             </div>
           </Card>
@@ -6236,7 +6389,7 @@ Context: I'll have already had ~60g whey from 2 daytime Pure Protein shakes. Bia
             {doneToday.length > 0 ? 'Next up' : "Today's training"}
           </SectionLabel>
           {current ? current.items.map((it) => (
-            <BlockCard key={it.id} it={it} state={state} onStartLift={onStartLift} onOpenCardio={onOpenCardio}
+            <BlockCard key={it.id} it={it} state={state} onStartLift={onStartLift} onOpenCardio={onOpenCardio} onTreadSwap={onTreadSwap}
               note={it.kind === 'lift' && lifted ? "You've already lifted today. Best saved for tomorrow."
                 : repeat && it.d === 'run' ? "You've already run today. Best saved for another day."
                 : repeat && it.d === 'pilates' ? "You've already done Pilates today." : null} />
@@ -6244,7 +6397,7 @@ Context: I'll have already had ~60g whey from 2 daytime Pure Protein shakes. Bia
             <Card className="p-6 mb-3">
               <Check size={22} className="text-green-400 mb-3" strokeWidth={3} />
               <div className="text-[20px] font-semibold text-neutral-100">Week's runs and Pilates are done</div>
-              <div className="text-[14px] text-neutral-500 mt-1 leading-relaxed">Extra easy miles are optional. The week moves on when the last lift is done.</div>
+              <div className="text-[14px] text-neutral-500 mt-1 leading-relaxed">Nothing more to run this week. The week moves on when the last lift is done.</div>
             </Card>
           )}
 
@@ -6292,7 +6445,7 @@ Context: I'll have already had ~60g whey from 2 daytime Pure Protein shakes. Bia
     // ============================================================
     // PLAN — this training week as a checklist in a suggested order
     // ============================================================
-    const PlanView = ({ state, onStartLift, onOpenCardio, onLogExtra, onSkipWeek }) => {
+    const PlanView = ({ state, onStartLift, onOpenCardio, onLogExtra, onSkipWeek, onTreadSwap }) => {
       const [openIdx, setOpenIdx] = useState(null);
       const [confirmSkip, setConfirmSkip] = useState(false);
       const totals = weekTotals(state);
@@ -6310,7 +6463,7 @@ Context: I'll have already had ~60g whey from 2 daytime Pure Protein shakes. Bia
           <Card className="p-4 mb-2">
             <div className="grid grid-cols-3 gap-4">
               <Meter d="strength" label="Strength" value={totals.liftsDone} target={4} />
-              <Meter d="run" label="Running" value={totals.miles} target={totals.plannedMiles} unit="mi" />
+              <Meter d="run" label="Running" value={totals.runs} target={RUNS_PER_WEEK} />
               <Meter d="pilates" label="Pilates" value={totals.pilates} target={2} />
             </div>
           </Card>
@@ -6373,7 +6526,7 @@ Context: I'll have already had ~60g whey from 2 daytime Pure Protein shakes. Bia
             </div>
             <div className="text-[13px] text-neutral-500 leading-relaxed">
               {state.week === 3 ? 'PR week: the last set on each lift decides whether its training max goes up next cycle.'
-                : state.week === 4 ? 'Deload: lighter lifting and a shorter long run so everything absorbs the last three weeks.'
+                : state.week === 4 ? 'Deload: lighter lifting, a shorter long run and no speed work so everything absorbs the last three weeks.'
                 : 'Training maxes move at the end of the cycle, based on your PR-week top sets.'}
             </div>
           </Card>
@@ -6399,7 +6552,7 @@ Context: I'll have already had ~60g whey from 2 daytime Pure Protein shakes. Bia
                 <div className="text-[12px] text-neutral-500 mb-1">Suggested day {openIdx + 1}</div>
                 <div className="text-[13px] text-neutral-500 mb-5">Do any of these whenever suits you.</div>
                 {openItems.map((it) => (
-                  <BlockCard key={it.id} it={it} state={state}
+                  <BlockCard key={it.id} it={it} state={state} onTreadSwap={onTreadSwap}
                     note={it.kind === 'lift' && liftedToday(state) ? "You've already lifted today. Best saved for tomorrow." : null}
                     onStartLift={(id) => { setOpenIdx(null); onStartLift(id); }}
                     onOpenCardio={(id, e) => { setOpenIdx(null); onOpenCardio(id, e); }} />
@@ -6498,7 +6651,7 @@ Context: I'll have already had ~60g whey from 2 daytime Pure Protein shakes. Bia
             <DiscChip d={isRun ? 'run' : 'pilates'}>{editing ? 'Edit' : 'Log'} {isRun ? 'run' : 'Pilates'}</DiscChip>
           </div>
           <div className="text-[22px] font-semibold text-neutral-50 mb-5">
-            {slot ? (slot.type === 'run' ? slot.label.replace(' (optional)', '') : slot.focus) : isRun ? 'Run' : 'Pilates'}
+            {slot ? (slot.type === 'run' ? slot.label : slot.focus) : isRun ? 'Run' : 'Pilates'}
           </div>
           {!slot && !editing && (
             <div className="mb-4"><Toggle value={f.type} options={[['run', 'Run'], ['pilates', 'Pilates']]} onPick={(v) => set('type', v)} /></div>
@@ -6647,6 +6800,40 @@ Context: I'll have already had ~60g whey from 2 daytime Pure Protein shakes. Bia
         return { label: `${start.getMonth() + 1}/${start.getDate()}`, value: fn(log.filter((c) => c.date >= sk && c.date < ek)) };
       });
     };
+    // The running benchmark since v5: outdoor long runs of 10+ mi, each as a
+    // time over 12 mi at that run's pace. Oldest first; `t` in minutes.
+    const twelveMile = (log) => {
+      const xs = (log || []).filter((r) => r.type === 'run' && !r.distanceEstimated && r.distanceMi >= 10 && r.durationMin > 0 && r.where !== 'tread')
+        .sort((a, b) => (a.date < b.date ? -1 : 1)).map((r) => ({ r, t: (r.durationMin / r.distanceMi) * LONG_RUN_MI }));
+      if (!xs.length) return null;
+      return { latest: xs[xs.length - 1], best: xs.reduce((m, x) => (x.t < m.t ? x : m)), pts: xs.slice(-8), n: xs.length };
+    };
+    // The hill loop is the same route every time, so its time is a fitness test.
+    const hillLoop = (log) => {
+      const xs = (log || []).filter((r) => r.type === 'run' && r.kind === 'hills' && r.where !== 'tread' && r.durationMin > 0)
+        .sort((a, b) => (a.date < b.date ? -1 : 1)).map((r) => ({ r, t: r.durationMin }));
+      if (!xs.length) return null;
+      return { latest: xs[xs.length - 1], best: xs.reduce((m, x) => (x.t < m.t ? x : m)), pts: xs.slice(-8), n: xs.length };
+    };
+    const shortDate = (k) => parseDateKey(k).toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
+    const BenchmarkCard = ({ label, note, data, empty }) => (
+      <Card className="p-5 mb-3">
+        <div className="text-[12px] text-neutral-500 mb-2">{label}</div>
+        <div className="font-mono text-5xl font-bold text-neutral-50 leading-none">{data ? fmtHMS(data.latest.t) : '—'}</div>
+        {data ? (
+          <>
+            <div className="text-[13px] text-neutral-400 mt-2">
+              {shortDate(data.latest.r.date)}
+              {data.n > 1 && (data.latest === data.best
+                ? <span className="text-green-400"> · your best</span>
+                : <span> · best <span className="text-sky-300">{fmtHMS(data.best.t)}</span> on {shortDate(data.best.r.date)}</span>)}
+            </div>
+            {data.pts.length >= 2 && <div className="mt-4"><Sparkline points={data.pts.map((x, i) => ({ ts: i, value: -x.t }))} color={DISC.run.hex} height={48} /></div>}
+            <div className="text-[11px] text-neutral-600 mt-2">{note}{data.pts.length >= 2 ? ' Line going up = getting faster.' : ''}</div>
+          </>
+        ) : <div className="text-[13px] text-neutral-500 mt-2">{empty}</div>}
+      </Card>
+    );
     // Riegel: T2 = T1 × (D2/D1)^1.06, from runs of 3+ mi in the last 8 weeks.
     const HALF_MI = 13.109;
     const GOAL_HALF_MIN = 8 * HALF_MI;
@@ -6894,13 +7081,11 @@ Context: I'll have already had ~60g whey from 2 daytime Pure Protein shakes. Bia
       const log = state.cardioLog || [];
       const runs = log.filter((c) => c.type === 'run' && c.distanceMi > 0 && c.durationMin > 0).sort((a, b) => (a.date < b.date ? 1 : -1));
       if (runs.length === 0) {
-        return <Card className="p-6 text-[14px] text-neutral-500">Log your first run from Today or Plan. Weekly mileage, long-run progress and a predicted half-marathon time will show up here.</Card>;
+        return <Card className="p-6 text-[14px] text-neutral-500">Log your first run from Today or Plan. Weekly mileage, your 12-mile time and your hill-loop time will show up here.</Card>;
       }
       const weeks = last8Weeks(runs, (xs) => Math.round(xs.reduce((a, c) => a + c.distanceMi, 0) * 10) / 10);
-      const pred = predictHalf(runs);
-      const gap = pred ? pred.t - GOAL_HALF_MIN : null;
       const longs = runs.filter((r) => r.kind === 'long' || r.slot === 'long-sat' || r.distanceMi >= 8).slice(0, 8).reverse();
-      const easy = runs.filter((r) => r.kind !== 'quality' && !r.distanceEstimated);
+      const easy = runs.filter((r) => r.kind !== 'quality' && r.kind !== 'hills' && !r.distanceEstimated);
       const paceByWeek = last8Weeks(easy, (xs) => {
         const d = xs.reduce((a, c) => a + c.distanceMi, 0);
         return d ? xs.reduce((a, c) => a + c.durationMin, 0) / d : 0;
@@ -6916,40 +7101,28 @@ Context: I'll have already had ~60g whey from 2 daytime Pure Protein shakes. Bia
       return (
         <>
           <RunFitnessCard state={state} />
-          <Card className="p-5 mb-3">
-            <div className="flex items-center justify-between mb-2">
-              <div className="text-[12px] text-neutral-500">Predicted half marathon</div>
-              <div className="text-[12px] text-neutral-500 flex items-center gap-1"><Target size={12} /> Goal 1:44:53</div>
-            </div>
-            <div className="font-mono text-5xl font-bold text-neutral-50 leading-none">{pred ? fmtHMS(pred.t) : '—'}</div>
-            {pred && (
-              <>
-                <div className="text-[13px] text-neutral-400 mt-2">
-                  {fmtPace(pred.t / HALF_MI)}/mi · {gap > 0 ? <span className="text-sky-300">{fmtHMS(gap)} to go</span> : <span className="text-green-400">goal pace reached</span>}
-                </div>
-                <div className="h-1.5 bg-neutral-800 rounded-full mt-4 overflow-hidden">
-                  <div className="h-full bg-sky-400 rounded-full" style={{ width: `${Math.max(5, Math.min(100, (GOAL_HALF_MIN / pred.t) * 100))}%` }} />
-                </div>
-                <div className="text-[11px] text-neutral-600 mt-2">Estimated from your {pred.from.distanceMi} mi run on {parseDateKey(pred.from.date).toLocaleDateString(undefined, { month: 'short', day: 'numeric' })} (best effort in the last 8 weeks).</div>
-              </>
-            )}
-          </Card>
+          <BenchmarkCard label="12 miles" data={twelveMile(log)}
+            note="From your outdoor long runs of 10+ mi, as a time over 12 mi at that run's pace."
+            empty="Shows up after your first outdoor long run of 10+ mi with a measured distance." />
+          <BenchmarkCard label="Hill loop" data={hillLoop(log)}
+            note="Time on your hill loop. Same route each time, so a shorter time means fitter."
+            empty="Shows up after your first hill run comes in from Strava or the Oura." />
           {paceDelta != null && Math.abs(paceDelta) >= 5 && (
             <Insight d="run">
               Your easy runs are <b className="text-neutral-50">{Math.round(Math.abs(paceDelta))} s/mi {paceDelta > 0 ? 'faster' : 'slower'}</b> than {pacePts.length} weeks ago
-              {paceDelta > 0 ? ' at the same effort — your aerobic base is building.' : '. Normal while the long run is growing; keep them conversational.'}
+              {paceDelta > 0 ? ' at the same effort — your aerobic base is building.' : '. Keep them conversational; the speed run is where pace matters.'}
             </Insight>
           )}
           <div className="grid grid-cols-3 gap-2 mb-3">
             <StatTile label="This week" value={`${weeks[7].value} mi`} />
-            <StatTile label="Longest run" value={`${longest} mi`} sub="target 13" />
+            <StatTile label="Longest run" value={`${longest} mi`} />
             <StatTile label="Easy pace" value={thisWkPace ? fmtPace(thisWkPace) : '—'} sub="per mile" />
           </div>
           <SectionLabel>Weekly miles</SectionLabel>
           <Card className="p-4"><BarChart8 d="run" values={weeks.map((w) => w.value)} labels={weeks.map((w) => w.label)} fmt={(v) => Math.round(v)} /></Card>
           {longs.length >= 2 && (
             <>
-              <SectionLabel right={<span className="text-[12px] text-neutral-500">to 13.1 mi</span>}>Long run build</SectionLabel>
+              <SectionLabel>Long runs</SectionLabel>
               <Card className="p-4">
                 <div className="flex items-end gap-2 h-24">
                   {longs.map((r) => (
@@ -7063,12 +7236,12 @@ Context: I'll have already had ~60g whey from 2 daytime Pure Protein shakes. Bia
       return { id: `l-${h.completedAt}`, kind: 'lift', date: dateKey(new Date(h.completedAt)), h,
         minutes: tpl ? estimateMinutes(tpl, h.week || 1) : 55 };
     });
-    // Weekly plan: 4 lifts, 3 runs, 2 Pilates. Consistency = share of that hit
+    // Weekly plan: 4 lifts, 4 runs, 2 Pilates. Consistency = share of that hit
     // (each discipline capped at its target, so extra runs can't hide missed lifts).
-    const WEEK_TARGET = { lift: 4, run: 3, pilates: 2 };
+    const WEEK_TARGET = { lift: 4, run: 4, pilates: 2 };
     const consistencyOf = (w) => {
-      const hit = Math.min(w.lift, 4) + Math.min(w.run, 3) + Math.min(w.pilates, 2);
-      return Math.round((hit / 9) * 100);
+      const hit = Math.min(w.lift, 4) + Math.min(w.run, 4) + Math.min(w.pilates, 2);
+      return Math.round((hit / 10) * 100);
     };
     const ratingFor = (pct) => pct >= 90 ? { label: 'Excellent', text: 'text-green-400' }
       : pct >= 75 ? { label: 'Strong', text: 'text-sky-300' }
@@ -7130,10 +7303,10 @@ Context: I'll have already had ~60g whey from 2 daytime Pure Protein shakes. Bia
       const anyMeasured = W.some((w) => w.measured > 0);
       const strength = overallStrengthPercentile(state);
       const runsAll = cardio.filter((c) => c.type === 'run' && c.distanceMi > 0);
-      const pred = predictHalf(runsAll);
+      const twelve = twelveMile(cardio);
       // Aerobic fitness from heart rate: heartbeats per mile on easy runs
       // (avg HR × min/mile). Lower = fitter. Needs HR on 2+ runs per window.
-      const hbpm = (rs) => { const xs = rs.filter((r) => r.hr && r.hr.avg && r.kind !== 'quality' && r.distanceMi >= 2);
+      const hbpm = (rs) => { const xs = rs.filter((r) => r.hr && r.hr.avg && r.kind !== 'quality' && r.kind !== 'hills' && r.distanceMi >= 2);
         return xs.length >= 2 ? Math.round(xs.reduce((a, r) => a + r.hr.avg * (r.durationMin / r.distanceMi), 0) / xs.length) : null; };
       const cut28 = dateKey(new Date(Date.now() - 28 * 86_400_000)), cut56 = dateKey(new Date(Date.now() - 56 * 86_400_000));
       const hbNow = hbpm(runsAll.filter((r) => r.date >= cut28));
@@ -7152,7 +7325,7 @@ Context: I'll have already had ~60g whey from 2 daytime Pure Protein shakes. Bia
           <Card className="p-5 mb-3">
             <div className="flex items-center justify-between mb-3">
               <div className="text-[12px] text-neutral-500">This week · Mon–Sun</div>
-              <div className="text-[12px] text-neutral-500">{cur.lift}/4 lifts · {cur.run}/3 runs · {cur.pilates}/2 Pilates</div>
+              <div className="text-[12px] text-neutral-500">{cur.lift}/4 lifts · {cur.run}/4 runs · {cur.pilates}/2 Pilates</div>
             </div>
             <div className="grid grid-cols-2 gap-4">
               <div>
@@ -7177,7 +7350,7 @@ Context: I'll have already had ~60g whey from 2 daytime Pure Protein shakes. Bia
               <div className="text-[11px] text-neutral-500 mb-1">Consistency · 4 wk</div>
               <div className="font-mono text-2xl font-bold text-neutral-50 leading-none">{consistency4}%</div>
               <div className={`text-[12px] font-semibold mt-1 ${cRating.text}`}>{cRating.label}</div>
-              <div className="text-[11px] text-neutral-600 mt-1">of the 9 planned sessions a week</div>
+              <div className="text-[11px] text-neutral-600 mt-1">of the 10 planned sessions a week</div>
             </Card>
             <Card className="p-4">
               <div className="text-[11px] text-neutral-500 mb-1">Strength</div>
@@ -7186,12 +7359,12 @@ Context: I'll have already had ~60g whey from 2 daytime Pure Protein shakes. Bia
               <div className="text-[11px] text-neutral-600 mt-1">percentile for your age & weight</div>
             </Card>
             <Card className="p-4">
-              <div className="text-[11px] text-neutral-500 mb-1">Half marathon</div>
-              <div className="font-mono text-2xl font-bold text-neutral-50 leading-none">{pred ? fmtHMS(pred.t) : '—'}</div>
-              <div className={`text-[12px] font-semibold mt-1 ${pred ? (pred.t <= GOAL_HALF_MIN ? 'text-green-400' : 'text-sky-300') : 'text-neutral-500'}`}>
-                {pred ? (pred.t <= GOAL_HALF_MIN ? 'On goal' : `${fmtHMS(pred.t - GOAL_HALF_MIN)} to goal`) : 'needs a 3+ mi run'}
+              <div className="text-[11px] text-neutral-500 mb-1">12 miles</div>
+              <div className="font-mono text-2xl font-bold text-neutral-50 leading-none">{twelve ? fmtHMS(twelve.latest.t) : '—'}</div>
+              <div className={`text-[12px] font-semibold mt-1 ${twelve ? (twelve.latest === twelve.best && twelve.n > 1 ? 'text-green-400' : 'text-sky-300') : 'text-neutral-500'}`}>
+                {twelve ? (twelve.n > 1 ? (twelve.latest === twelve.best ? 'Your best' : `Best ${fmtHMS(twelve.best.t)}`) : 'Baseline set') : 'needs a 10+ mi run'}
               </div>
-              <div className="text-[11px] text-neutral-600 mt-1">goal 1:44:53 (8:00/mi)</div>
+              <div className="text-[11px] text-neutral-600 mt-1">latest outdoor long run, as 12 mi</div>
             </Card>
             <Card className="p-4">
               <div className="text-[11px] text-neutral-500 mb-1">Aerobic fitness</div>
@@ -7353,8 +7526,8 @@ Context: I'll have already had ~60g whey from 2 daytime Pure Protein shakes. Bia
             <div className="grid grid-cols-3 gap-3 mb-4">
               <div><div className="text-[11px] text-neutral-500">Miles</div><div className="font-mono text-xl font-bold text-neutral-50">{run.miles}</div><div className="text-[11px] text-neutral-500">{run.runs} runs · long {run.longest}</div></div>
               <div><div className="text-[11px] text-neutral-500">Easy pace</div><div className="font-mono text-xl font-bold text-neutral-50">{run.easyPace ? R.fmtPace(run.easyPace) : '—'}</div><div className="text-[11px] text-neutral-500">{run.avgHr ? `avg ♥ ${run.avgHr}` : 'per mile'}</div></div>
-              <div><div className="text-[11px] text-neutral-500">Half pred.</div><div className="font-mono text-xl font-bold text-neutral-50">{run.halfPred ? R.fmtMin(run.halfPred) : '—'}</div>
-                <div className="text-[11px] text-neutral-500">{run.weeksToGoal ? `goal in ~${run.weeksToGoal} wk` : run.halfPred && run.halfPred <= run.goalMin ? 'on goal' : 'goal 1:44:53'}</div></div>
+              <div><div className="text-[11px] text-neutral-500">12 miles</div><div className="font-mono text-xl font-bold text-neutral-50">{run.twelve ? R.fmtMin(run.twelve.t) : '—'}</div>
+                <div className="text-[11px] text-neutral-500">{run.twelve ? (run.twelve.best && run.twelve.best < run.twelve.t - 0.5 ? `best ${R.fmtMin(run.twelve.best)}` : 'your best') : 'needs a 10+ mi run'}</div></div>
             </div>
             <BarChart8 d="run" values={run.weeklyMiles.map((w) => w.v)} labels={run.weeklyMiles.map((w) => w.label.replace(/^(\w+) /, ''))} fmt={(v) => Math.round(v)} />
           </Card>
@@ -7369,7 +7542,7 @@ Context: I'll have already had ~60g whey from 2 daytime Pure Protein shakes. Bia
             <BarChart8 d="pilates" values={r.pilates.weekly.map((w) => w.v)} labels={r.pilates.weekly.map((w) => w.label.replace(/^(\w+) /, ''))} target={2} />
           </Card>
 
-          <SectionLabel right={<span className="text-[12px] text-neutral-500">% of 9 planned</span>}>Consistency</SectionLabel>
+          <SectionLabel right={<span className="text-[12px] text-neutral-500">% of 10 planned</span>}>Consistency</SectionLabel>
           <Card className="p-4"><BarChart8 d="strength" values={r.consistencyWeeks.map((w) => w.v)} labels={r.consistencyWeeks.map((w) => w.label.replace(/^(\w+) /, ''))} fmt={(v) => `${v}%`} target={100} /></Card>
 
           <div className="text-[11px] text-neutral-600 mt-4 leading-snug">Calendar weeks, Monday to Sunday (Pacific). Projections assume the last 12 weeks' rate continues and only appear with 3+ weeks of data. The same report is emailed Sunday at 9pm.</div>
@@ -7637,7 +7810,7 @@ Context: I'll have already had ~60g whey from 2 daytime Pure Protein shakes. Bia
       };
       useEffect(() => {
         if (syncStatus !== 'synced') return;
-        setState((prev) => applySledFix(repairSkipCarry(applySeededHr(applySeededCardio(prev)))));
+        setState((prev) => reslotRuns(applySledFix(repairSkipCarry(applySeededHr(applySeededCardio(prev))))));
         runStravaSync(false).then(() => runOuraHrFill());
       }, [syncStatus]);
       useEffect(() => {
@@ -7686,6 +7859,7 @@ Context: I'll have already had ~60g whey from 2 daytime Pure Protein shakes. Bia
         const sl = CARDIO_SLOTS[slotId];
         const rx = prescribeCardio(slotId, state);
         setCardioForm({ type: sl.type, slot: slotId, kind: sl.kind, focus: sl.focus,
+          where: sl.type === 'run' ? (sl.outdoor && !treadSwitched(state, slotId) ? 'road' : 'tread') : undefined,
           distanceMi: rx && rx.distanceMi ? rx.distanceMi : null,
           durationMin: sl.type === 'pilates' ? 50 : null });
       };
@@ -7744,8 +7918,8 @@ Context: I'll have already had ~60g whey from 2 daytime Pure Protein shakes. Bia
 
       return (
         <div className="min-h-screen bg-black text-neutral-100">
-          {view === 'today' && <TodayView state={state} syncStatus={syncStatus} onSettings={() => setView('settings')} onStartLift={handleStart} onOpenCardio={openCardio} onCoach={() => go('coach')} onGo={go} />}
-          {view === 'plan' && <PlanView state={state} onStartLift={handleStart} onOpenCardio={openCardio} onLogExtra={() => setCardioForm({ type: 'run' })} onSkipWeek={() => setState((prev) => skipToNextWeek(prev))} />}
+          {view === 'today' && <TodayView state={state} syncStatus={syncStatus} onSettings={() => setView('settings')} onStartLift={handleStart} onOpenCardio={openCardio} onCoach={() => go('coach')} onGo={go} onTreadSwap={(id) => setState((prev) => toggleTreadSwap(prev, id))} />}
+          {view === 'plan' && <PlanView state={state} onStartLift={handleStart} onOpenCardio={openCardio} onLogExtra={() => setCardioForm({ type: 'run' })} onSkipWeek={() => setState((prev) => skipToNextWeek(prev))} onTreadSwap={(id) => setState((prev) => toggleTreadSwap(prev, id))} />}
           {view === 'progress' && <ProgressView state={state} initialTab={progressTab} onOpenSettings={() => setView('settings')} onOpenBodyScan={() => setView('body-scan')} onOpenDiet={() => go('diet')} onEditCardio={setCardioForm} onUpdateState={setState} onOpenReport={() => go('report')} />}
           {view === 'report' && <WeeklyReportView state={state} onBack={() => go('progress')} />}
           {view === 'body-scan' && <BodyScanView state={state} onBack={() => go('progress', 'body')} onUpdateState={setState} />}
