@@ -210,8 +210,11 @@ export type AppState = {
   // 4th lift is done or the owner skips ahead. Cardio entries carry `tw`.
   weekStartedAt?: string | null;
   skippedWeeks?: { at: string; cycle: number; week: number; missed: string[] }[];
-  // Program v4: runs + Pilates. The plan (slots, prescriptions) lives in index.html (CARDIO_SLOTS, prescribeCardio).
+  // Run plan v5 (2026-12-17): 4 runs (long, hills, speed, easy) + Pilates. The plan (slots, prescriptions,
+  // auto-slotting, tread switch) lives in index.html (CARDIO_SLOTS, prescribeCardio, reslotRuns, treadSwap).
   cardioLog?: CardioEntry[];
+  // "Switch to tread this week" on the long / hill run; `tw` = the training week it applies to.
+  treadSwap?: { tw: string; slots: string[] } | null;
   // Strava import (index.html importStrava). Tokens live server-side in KV
   // (api/strava.js), never here.
   strava?: {
