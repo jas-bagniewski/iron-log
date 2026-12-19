@@ -6188,7 +6188,11 @@ Context: I'll have already had ~60g whey from 2 daytime Pure Protein shakes. Bia
       if (!runs.length) return null;
       const seenMax = runs.reduce((m, r) => Math.max(m, (r.hr && r.hr.max) || 0), 0);
       const hrMax = Math.max(208 - 0.7 * age, seenMax);
-      const hrEst = runs.filter((r) => r.hr && r.hr.avg && r.durationMin >= 12).map((r) => {
+      // Ring heart rate is not used here (2026-12-19): the Oura often reads
+      // low while running, which made easy paces look effortless (VO2max ~62,
+      // fitness age 18). Chest strap / watch heart rate only.
+      const strapHr = (r) => r.hr && r.hr.avg && r.hr.source !== 'oura';
+      const hrEst = runs.filter((r) => strapHr(r) && r.durationMin >= 12).map((r) => {
         const pctHr = (r.hr.avg / hrMax) * 100;
         // Below ~75% of max HR the HR→VO2 relationship is too loose: a
         // 9:26/mi run at 127 bpm (72%) read as VO2max ~70 (2026-12-01).
@@ -6199,7 +6203,8 @@ Context: I'll have already had ~60g whey from 2 daytime Pure Protein shakes. Bia
         return (0.2 * v + 0.9 * v * grade + 3.5) / pctVo2;
       }).filter((x) => x && x > 15 && x < 85).sort((a, b) => a - b);
       if (hrEst.length) return { vo2: hrEst[Math.floor(hrEst.length / 2)], method: 'hr', n: hrEst.length };
-      const easyHr = runs.some((r) => r.hr && r.hr.avg);
+      const easyHr = runs.some(strapHr);
+      const ringOnly = !easyHr && runs.some((r) => r.hr && r.hr.avg);
       // No heart rate: the same oxygen cost of the best run, assuming it was a
       // steady effort (~75% of VO2max). Rough; a race-effort formula on easy
       // runs read absurdly low (VO2max ~26, fitness age 90), so not that.
@@ -6207,7 +6212,7 @@ Context: I'll have already had ~60g whey from 2 daytime Pure Protein shakes. Bia
         const v = (r.distanceMi * 1609.344) / r.durationMin;
         return Math.max(m, (0.2 * v + 0.9 * v * ((r.inclinePct || 0) / 100) + 3.5) / 0.75);
       }, 0);
-      return best ? { vo2: best, method: 'pace', n: runs.length, easyHr } : null;
+      return best ? { vo2: best, method: 'pace', n: runs.length, easyHr, ringOnly } : null;
     };
     // Planned sessions hit over the 4 complete calendar weeks before asOf.
     const consistencyAsOf = (state, asOfMs = Date.now()) => {
@@ -7093,7 +7098,7 @@ Context: I'll have already had ~60g whey from 2 daytime Pure Protein shakes. Bia
           <div className="text-[11px] text-neutral-600 mt-3 leading-snug">
             {now.method === 'hr'
               ? 'From your speed, incline and heart rate on harder runs (above 75% of max) in the last 8 weeks.'
-              : `From your best run's speed in the last 8 weeks, assuming a steady effort: rough. ${now.easyHr ? 'Your runs with heart rate were too easy to use; a tempo or interval run with heart rate sharpens this.' : 'Runs with heart rate make it much more accurate.'}`}
+              : `From your best run's speed in the last 8 weeks, assuming a steady effort: rough. ${now.ringOnly ? 'Heart rate from the ring is not accurate enough while running to use here; a run with the chest strap sharpens this.' : now.easyHr ? 'Your runs with heart rate were too easy to use; a tempo or interval run with heart rate sharpens this.' : 'Runs with heart rate make it much more accurate.'}`}
             {' '}Compared with men your age in general, not just runners; the norms are approximate.
             {oura ? ` Oura's own estimate: ${Math.round(oura.vo2)}.` : ''}
           </div>
