@@ -6,6 +6,9 @@
 //   status     GET  x-sync-secret           -> { connected, athlete }
 //   sync       GET  x-sync-secret, ?after=<unix s> -> { activities: [...] }
 //   disconnect POST x-sync-secret           -> deauthorizes and deletes tokens
+//   peloton-sync GET x-sync-secret, ?days=<n> -> { workouts: [...] } heart rate
+//              for Tread runs straight from Peloton (lib/peloton.js; here only
+//              because of the 12-function cap). Env: PELOTON_EMAIL, PELOTON_PASSWORD.
 //
 // Tokens live in KV under their own key, never in the synced app state, so the
 // PT share view and other devices never see them. Env: STRAVA_CLIENT_ID,
@@ -14,6 +17,8 @@
 // The callback lands in Safari, not the home-screen app (iOS gives them
 // separate storage), so it answers with a small HTML page and the app picks
 // the connection up the next time it opens.
+
+import { pelotonConfigured, pelotonRuns } from '../lib/peloton.js';
 
 const TOKEN_KEY = 'iron-log:strava:tokens:v1';
 const NONCE_PREFIX = 'iron-log:strava:nonce:';
@@ -160,6 +165,16 @@ export default async function handler(req, res) {
     }
 
     if (!authed(req)) return res.status(401).json({ error: 'unauthorized' });
+
+    if (action === 'peloton-sync') {
+      if (!pelotonConfigured()) return res.status(409).json({ error: 'not_configured' });
+      const days = Math.min(120, Math.max(1, parseInt(req.query.days, 10) || 7));
+      try {
+        return res.status(200).json({ workouts: await pelotonRuns({ kv, days }), fetchedAt: Date.now() });
+      } catch (e) {
+        return res.status(502).json({ error: String(e.message || e) });
+      }
+    }
     if (!clientId || !clientSecret) return res.status(500).json({ error: 'STRAVA_CLIENT_ID / STRAVA_CLIENT_SECRET not set in Vercel' });
 
     if (action === 'auth') {

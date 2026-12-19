@@ -784,6 +784,51 @@
         added, merged, skipped,
       };
     };
+    // ============================================================
+    // PELOTON — strap heart rate for Tread runs
+    // ============================================================
+    // Peloton records the strap but does not pass heart rate on to Strava, so
+    // Tread runs arrive without it. /api/strava?action=peloton-sync reads the
+    // owner's Peloton account (lib/peloton.js) and this puts each workout's
+    // heart rate, average incline and class title onto the run it matches: by
+    // overlap in time, else same day + same distance. A strap recording that
+    // came through Strava is kept; ring heart rate is replaced. Pure, and
+    // safe to repeat: a run that already has Peloton heart rate is unchanged.
+    const applyPelotonHr = (state, workouts) => {
+      let cardioLog = state.cardioLog || [];
+      const matched = [];
+      (workouts || []).forEach((w) => {
+        if (!w || !w.start || !w.avgHr || w.outdoor) return;
+        const span = spanMs(w.start, w.durationMin), day = dateKey(new Date(w.start));
+        const isRun = (c) => c.type === 'run' && c.where !== 'road';
+        const target = cardioLog.find((c) => isRun(c) && entrySpan(c) && overlapShare(span, entrySpan(c)) >= 0.5)
+          || cardioLog.find((c) => isRun(c) && !entrySpan(c) && c.date === day && w.distanceMi && Math.abs((c.distanceMi || 0) - w.distanceMi) <= 0.15);
+        if (!target || target.pelotonId === w.id) return;
+        const keepHr = !hrReplaceable(target); // a strap recording already on it
+        cardioLog = cardioLog.map((c) => c !== target ? c : { ...c, pelotonId: w.id,
+          hr: keepHr ? c.hr : { ...(c.hr || {}), avg: w.avgHr, max: w.maxHr || null, calories: (c.hr && c.hr.calories) || w.calories || null, source: 'peloton', samples: undefined },
+          inclinePct: c.inclinePct != null ? c.inclinePct : (w.inclinePct != null ? w.inclinePct : undefined),
+          className: c.className || w.title || null });
+        if (!keepHr) matched.push(`${target.distanceMi} mi on ${parseDateKey(target.date).toLocaleDateString(undefined, { month: 'short', day: 'numeric' })}`);
+      });
+      const withHr = (workouts || []).filter((w) => w && w.avgHr).length;
+      return { state: reslotRuns({ ...state, cardioLog, peloton: { ...(state.peloton || {}), connected: true, backfilled: true, lastSyncAt: Date.now() } }),
+        matched, found: (workouts || []).length, withHr };
+    };
+    // Ask the server for Peloton runs: 120 days the first time, then 7.
+    const pelotonFetch = (state) => {
+      const secret = cloudSync.getSecret();
+      if (!secret) return Promise.resolve({ error: 'Set your sync secret first.' });
+      const days = (state.peloton || {}).backfilled ? 7 : 120;
+      return fetch(`/api/strava?action=peloton-sync&days=${days}`, { headers: { 'x-sync-secret': secret } })
+        .then(async (r) => {
+          const j = await r.json().catch(() => ({}));
+          if (r.status === 409) return { notConfigured: true };
+          if (!r.ok) return { error: j.error || `HTTP ${r.status}` };
+          return { workouts: j.workouts || [] };
+        })
+        .catch((e) => ({ error: String(e.message || e) }));
+    };
     const fmtHr = (hr) => hr && hr.avg ? ` · ♥ ${hr.avg}` : '';
     // Oura-logged runs carry the ring's distance guess (or none).
     const runDist = (e) => e.distanceMi ? `${e.distanceEstimated ? '~' : ''}${e.distanceMi} mi` : 'distance n/a';
@@ -5635,7 +5680,36 @@ Context: I'll have already had ~60g whey from 2 daytime Pure Protein shakes. Bia
       );
     };
 
-    const SettingsView = ({ state, syncStatus, onBack, onUpdateState, onResync, onStravaSync }) => {
+    const PelotonCard = ({ state, onPelotonSync }) => {
+      const [busy, setBusy] = useState(false);
+      const [msg, setMsg] = useState(null);
+      const pl = state.peloton || {};
+      const syncNow = async () => {
+        setBusy(true); setMsg(null);
+        const r = await onPelotonSync();
+        setBusy(false);
+        if (!r) { setMsg('Already syncing, try again in a moment.'); return; }
+        if (r.notConfigured) { setMsg('Not set up yet: add PELOTON_EMAIL and PELOTON_PASSWORD to the project in Vercel, redeploy, then tap Sync now.'); return; }
+        if (r.error) { setMsg(r.error); return; }
+        setMsg(`Read ${r.found} Peloton run${r.found === 1 ? '' : 's'}, ${r.withHr} with heart rate. ${r.matched.length ? `Heart rate added to ${r.matched.join(', ')}.` : 'Nothing new to add.'}`);
+      };
+      return (
+        <div className="bg-neutral-950 border border-neutral-800 rounded-xl p-5 mb-4">
+          <div className="flex items-center justify-between mb-3">
+            <div className="text-xs uppercase tracking-[0.2em] text-neutral-500 font-mono">PELOTON</div>
+            {pl.connected && <div className="text-[10px] uppercase tracking-wider text-green-400 font-mono">Connected{pl.lastSyncAt ? ` · synced ${formatRelative(pl.lastSyncAt)}` : ''}</div>}
+          </div>
+          <div className="text-sm text-neutral-400 mb-4">
+            Strap heart rate for Tread runs, read straight from your Peloton account when the app opens. Peloton does not send it to Strava.
+          </div>
+          <button onClick={syncNow} disabled={busy} className="w-full py-2 rounded-lg bg-orange-500 text-black uppercase tracking-wider text-xs font-bold hover:bg-orange-400 disabled:opacity-40">
+            {busy ? 'Syncing…' : 'Sync now'}
+          </button>
+          {msg && <div className="text-[12px] text-neutral-400 mt-3 leading-snug">{msg}</div>}
+        </div>
+      );
+    };
+    const SettingsView = ({ state, syncStatus, onBack, onUpdateState, onResync, onStravaSync, onPelotonSync }) => {
       const [showReset, setShowReset] = useState(false);
       const [secretInput, setSecretInput] = useState(cloudSync.getSecret() || '');
       const [secretSaved, setSecretSaved] = useState(false);
@@ -5755,6 +5829,7 @@ Context: I'll have already had ~60g whey from 2 daytime Pure Protein shakes. Bia
           </div>
 
           <StravaCard state={state} onUpdateState={onUpdateState} onStravaSync={onStravaSync} />
+          <PelotonCard state={state} onPelotonSync={onPelotonSync} />
           <WeeklyEmailCard />
 
           <div className="bg-neutral-950 border border-neutral-800 rounded-xl p-5 mb-4">
@@ -7783,6 +7858,8 @@ Context: I'll have already had ~60g whey from 2 daytime Pure Protein shakes. Bia
       // import would be overwritten by the cloud copy). Not connected = quiet.
       const stravaBusyRef = React.useRef(false);
       const stravaTriedRef = React.useRef(0);
+      const pelotonBusyRef = React.useRef(false);
+      const pelotonNextRef = React.useRef(0);
       const runStravaSync = (force) => {
         const secret = cloudSync.getSecret();
         const cur = stateRef.current;
@@ -7816,6 +7893,22 @@ Context: I'll have already had ~60g whey from 2 daytime Pure Protein shakes. Bia
           .catch((e) => ({ error: String(e.message || e) }))
           .finally(() => { stravaBusyRef.current = false; });
       };
+      // Strap heart rate from Peloton for Tread runs, after Strava has brought
+      // the runs in. Quietly skipped until the Peloton login is set in Vercel;
+      // 30 min throttle, and a failure waits 6 h before the next quiet try.
+      const runPelotonSync = (force) => {
+        const cur = stateRef.current;
+        if (!cloudSync.getSecret() || !cur || pelotonBusyRef.current) return Promise.resolve(null);
+        if (!force && Date.now() < pelotonNextRef.current) return Promise.resolve(null);
+        pelotonBusyRef.current = true;
+        pelotonNextRef.current = Date.now() + 30 * 60_000;
+        return pelotonFetch(cur).then((r) => {
+          if (!r.workouts) { pelotonNextRef.current = Date.now() + 6 * 3600_000; return r; }
+          const preview = applyPelotonHr(stateRef.current, r.workouts);
+          setState((prev) => applyPelotonHr(prev, r.workouts).state);
+          return preview;
+        }).finally(() => { pelotonBusyRef.current = false; });
+      };
       // Heart rate from the Oura for sessions that arrived without it (Peloton
       // runs, iFIT classes, lifts): Oura samples inside each session's own
       // start–end window only. Sessions from the last 7 days; a window is
@@ -7839,10 +7932,10 @@ Context: I'll have already had ~60g whey from 2 daytime Pure Protein shakes. Bia
       useEffect(() => {
         if (syncStatus !== 'synced') return;
         setState((prev) => reslotRuns(applySledFix(repairSkipCarry(applySeededHr(applySeededCardio(prev))))));
-        runStravaSync(false).then(() => runOuraHrFill());
+        runStravaSync(false).then(() => runPelotonSync(false)).then(() => runOuraHrFill());
       }, [syncStatus]);
       useEffect(() => {
-        const onVis = () => { if (document.visibilityState === 'visible' && syncStatus === 'synced') runStravaSync(false); };
+        const onVis = () => { if (document.visibilityState === 'visible' && syncStatus === 'synced') runStravaSync(false).then(() => runPelotonSync(false)); };
         document.addEventListener('visibilitychange', onVis);
         return () => document.removeEventListener('visibilitychange', onVis);
       }, [syncStatus]);
@@ -7955,7 +8048,7 @@ Context: I'll have already had ~60g whey from 2 daytime Pure Protein shakes. Bia
           {view === 'coach' && <CoachView state={state} onUpdateState={setState} />}
           {view === 'session' && activeDayId && <SessionView state={state} dayId={activeDayId} onComplete={handleComplete} onCancel={handleCancel} onUpdateState={setState} />}
           {view === 'complete' && completionSummary && <SessionCompleteView summary={completionSummary} onDone={handleSummaryDone} />}
-          {view === 'settings' && <SettingsView state={state} syncStatus={syncStatus} onBack={() => go('today')} onUpdateState={setState} onResync={handleResync} onStravaSync={() => runStravaSync(true)} />}
+          {view === 'settings' && <SettingsView state={state} syncStatus={syncStatus} onBack={() => go('today')} onUpdateState={setState} onResync={handleResync} onPelotonSync={() => runPelotonSync(true)} onStravaSync={() => runStravaSync(true)} />}
           {tabBarVisible && <TabBar current={view} onChange={(v) => go(v)} />}
           <CardioLogForm open={!!cardioForm} initial={cardioForm} onCancel={() => setCardioForm(null)} onSave={saveCardio} onDelete={deleteCardio} />
         </div>

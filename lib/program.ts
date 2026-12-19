@@ -213,6 +213,8 @@ export type AppState = {
   // Run plan v5 (2026-12-17): 4 runs (long, hills, speed, easy) + Pilates. The plan (slots, prescriptions,
   // auto-slotting, tread switch) lives in index.html (CARDIO_SLOTS, prescribeCardio, reslotRuns, treadSwap).
   cardioLog?: CardioEntry[];
+  // Peloton direct sync (index.html applyPelotonHr; login lives in Vercel env, tokens in KV).
+  peloton?: { connected?: boolean; backfilled?: boolean; lastSyncAt?: number } | null;
   // "Switch to tread this week" on the long / hill run; `tw` = the training week it applies to.
   treadSwap?: { tw: string; slots: string[] } | null;
   // Strava import (index.html importStrava). Tokens live server-side in KV
