@@ -22,5 +22,10 @@
       "path": "/api/state?action=weekly-email",
       "schedule": "0 5 * * 1"
     }
-  ]
+  ],
+  "functions": {
+    "api/strava.js": {
+      "maxDuration": 60
+    }
+  }
 }
